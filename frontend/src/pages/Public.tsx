@@ -13,6 +13,9 @@ import { PublicShader } from '../components/PublicShader';
 import { AnimatedMetric, ScrollReveal } from '../components/motion';
 import './landing.css';
 
+/** Inline links keep an underline so they are distinguishable without colour. */
+const INLINE_LINK = { color: 'var(--color-mint-bright)', textDecoration: 'underline' } as const;
+
 export function useTitle(title: string) {
   useEffect(() => {
     document.title = `${title} · SecureFlow AI`;
@@ -689,6 +692,9 @@ export function LoginPage() {
                 <input id="password" className="input" type="password" autoComplete="current-password" value={password}
                   onChange={(e) => setPassword(e.target.value)} placeholder="Your password" required />
               </div>
+              <p className="small muted" style={{ margin: 0 }}>
+                <Link to="/forgot-password" style={INLINE_LINK}>Forgot password?</Link>
+              </p>
               <button className="btn btn-primary btn-lg btn-block" type="submit" disabled={busy}>
                 {busy ? 'Signing in…' : <>Sign in <ArrowRight size={15} aria-hidden="true" /></>}
               </button>
@@ -787,7 +793,7 @@ export function SignupPage() {
             By creating an account you accept the <Link to="/terms" style={{ textDecoration: 'underline' }}>terms</Link> and{' '}
             <Link to="/privacy" style={{ textDecoration: 'underline' }}>privacy notice</Link>.
           </p>
-          <p className="small muted">Already have an account? <Link to="/login" style={{ color: 'var(--color-mint-bright)' }}>Sign in</Link></p>
+          <p className="small muted">Already have an account? <Link to="/login" style={INLINE_LINK}>Sign in</Link></p>
         </div>
       </div>
     </div>

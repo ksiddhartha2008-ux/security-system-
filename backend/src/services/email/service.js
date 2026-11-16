@@ -1,5 +1,5 @@
 import { createResendProvider } from './resend-provider.js';
-import { verificationEmail } from './templates.js';
+import { passwordResetEmail, verificationEmail } from './templates.js';
 
 /**
  * Central email service. Authentication routes depend on this interface, not on
@@ -17,7 +17,14 @@ export function createEmailService(env = process.env, { provider } = {}) {
     return adapter.send({ to, ...message });
   }
 
-  return { available: Boolean(adapter.configured), baseUrl, sendVerification };
+  async function sendPasswordReset({ to, token, expiresAt }) {
+    if (!adapter.configured) return { ok: false, code: 'not_configured' };
+    const link = `${baseUrl}/reset-password?token=${encodeURIComponent(token)}`;
+    const message = passwordResetEmail({ link, email: to, expiresAt });
+    return adapter.send({ to, ...message });
+  }
+
+  return { available: Boolean(adapter.configured), baseUrl, sendVerification, sendPasswordReset };
 }
 
 export const emailService = createEmailService();

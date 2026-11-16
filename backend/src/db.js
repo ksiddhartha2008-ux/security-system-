@@ -75,6 +75,21 @@ export function migrate() {
     current = 8;
     console.log('[db] schema v8 applied (email ownership verification)');
   }
+  if (current < 9) {
+    // Password reset tokens. Wrapped in a transaction so a failing statement
+    // cannot leave a half created table or a bumped version behind.
+    const sql = readFileSync(join(here, 'migrations', '009_password_reset.sql'), 'utf8');
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec(sql);
+      db.exec('PRAGMA user_version = 9');
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+    console.log('[db] schema v9 applied (password reset tokens)');
+  }
 }
 
 export const all = (sql, ...params) => db.prepare(sql).all(...params);

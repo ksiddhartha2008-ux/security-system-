@@ -12,6 +12,8 @@ This document describes what the application actually enforces, how it was verif
 - Login failures return the same message and status for an unknown email and a wrong password, so the endpoint does not disclose account existence.
 - Disabling a member deletes their sessions immediately.
 - Login is rate limited to 12 attempts per 15 minutes per IP, and to 10 failed attempts per account per 15 minutes. Registration is limited to 6 per hour.
+- Password reset uses a single use token: 32 random bytes, only its SHA-256 hash stored, 30 minute expiry, revoked when a new one is issued. Consumption, the password write and session revocation happen in one transaction. The request endpoint answers the same neutral `202` for known, unknown, disabled and unverified addresses, and is limited to 5 requests per 15 minutes per client and 3 tokens per hour per account.
+- A completed reset deletes every session for the account, so a stolen cookie stops working, and clears the caller's cookies. MFA is not touched: an enrolled administrator still has to present a TOTP code after the reset.
 
 ## Authorization
 
@@ -91,7 +93,8 @@ Run a real deployment with demo mode off, a bootstrap admin you control, and dem
 
 | Gap | Impact | Mitigation |
 | --- | --- | --- |
-| No password reset flow or email | Users cannot self-recover | Admin creates a new password via People and Settings |
+| Reset mail relies on a test sender here | `onboarding@resend.dev` only reaches the Resend owner; real users get no mail until a domain is verified | Verify a domain and set `EMAIL_FROM`; the API stays neutral either way |
+| No reset notification email | A completed reset is only noticed when the old password fails | Send a "password changed" alert with a session list |
 | TOTP only, no WebAuthn or SSO | Phishing proxies can relay codes; no hardware key support | Add WebAuthn and SAML/OIDC in a future release |
 | No CSRF token for machine clients | None; the token is required for all cookie-authenticated writes | Use the `sf_csrf` cookie value in the `x-csrf-token` header |
 | In-process rate limits | Limits reset on restart and are per instance | Move to a shared store when scaling horizontally |

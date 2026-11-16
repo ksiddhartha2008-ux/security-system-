@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { all, get, run, newId, nowIso, parseJson, transaction } from '../db.js';
 import { ApiError, asyncHandler, accepted, badRequest, ok, unauthorized, validate, tooMany } from '../lib/http.js';
-import { hashPasswordAsync, hashPassword, verifyPasswordAsync, createSession, destroySession, requireAuth, parseCookies, hashToken, SESSION_COOKIE, setMfaCookie, clearMfaCookie } from '../lib/auth.js';
+import { hashPasswordAsync, hashPassword, verifyPasswordAsync, createSession, destroySession, requireAuth, parseCookies, hashToken, SESSION_COOKIE, clearSessionCookie, setMfaCookie, clearMfaCookie } from '../lib/auth.js';
 import { audit } from '../lib/audit.js';
 import { rateLimit } from '../lib/ratelimit.js';
 import { DEMO_ACCOUNTS, isDemoMode } from '../lib/demo.js';
@@ -12,6 +12,7 @@ import { websiteProtectionEnabled } from '../lib/websiteFlag.js';
 import { trishieldFlags } from '../lib/config.js';
 import { emailService } from '../services/email/service.js';
 import { activeTokenCount, consumeVerificationToken, issueVerificationToken } from '../services/emailVerification.js';
+import { activeResetTokenCount, invalidatePasswordResetToken, issuePasswordResetToken, resetPasswordWithToken } from '../services/passwordReset.js';
 
 const router = Router();
 
@@ -28,6 +29,13 @@ const registerSchema = z.object({
 const loginSchema = z.object({
   email: emailSchema,
   password: z.string().min(1, 'Enter your password').max(200),
+});
+
+const forgotSchema = z.object({ email: emailSchema });
+
+const resetSchema = z.object({
+  token: z.string().trim().min(20, 'This reset link is not valid').max(200, 'This reset link is not valid'),
+  newPassword: passwordSchema,
 });
 
 /** A real scrypt hash for an unusable password, used to keep unknown email timing flat. */
@@ -157,12 +165,12 @@ router.post('/resend-verification', requireAuth, rateLimit({ windowMs: 60 * 60 *
     message: 'If this account needs verification, a new message will be sent.',
   });
   const user = get('SELECT * FROM users WHERE id = ? AND org_id = ?', req.user.id, req.user.orgId);
-  if (!user || user.email_verified === 1) return neutral;
+  if (!user || user.email_verified === 1) return neutral();
 
   const hourAgo = new Date(Date.now() - 60 * 60_000).toISOString();
   if (activeTokenCount(user.id, { since: hourAgo }) >= 3) {
     audit(req, 'auth.email_verification_throttled', 'user', user.id, {}, { orgId: user.org_id });
-    return neutral;
+    return neutral();
   }
 
   const issued = issueVerificationToken(user.id);
@@ -174,7 +182,83 @@ router.post('/resend-verification', requireAuth, rateLimit({ windowMs: 60 * 60 *
     { code: delivery.code ?? null, provider: 'resend', resent: true },
     { orgId: user.org_id },
   );
-  return neutral;
+  return neutral();
+}));
+
+/**
+ * Password reset request. The answer never depends on whether the address
+ * exists, is disabled, or is unverified, and it never states that a message was
+ * delivered. Only an eligible account gets a token and an email.
+ */
+router.post('/password/forgot', rateLimit({ windowMs: 15 * 60 * 1000, max: 5, keyPrefix: 'password-forgot', failMode: 'closed', message: 'Too many reset requests from this address. Try again later.' }), asyncHandler(async (req, res) => {
+  const body = validate(forgotSchema, req.body);
+  const neutral = () => accepted(res, {
+    message: 'If an eligible account exists, password reset instructions will be sent.',
+  });
+  const user = get('SELECT * FROM users WHERE email = ?', body.email);
+
+  // Unknown, disabled and unverified addresses take the same branch, so the
+  // response body and status cannot be used to enumerate accounts.
+  if (!user || user.status !== 'active' || user.email_verified !== 1) {
+    audit(req, 'auth.password_reset_requested', 'user', null, { eligible: false }, { result: 'failure' });
+    return neutral();
+  }
+
+  // Per account budget: three tokens per hour regardless of how many addresses
+  // the request comes from.
+  const hourAgo = new Date(Date.now() - 60 * 60_000).toISOString();
+  if (activeResetTokenCount(user.id, { since: hourAgo }) >= 3) {
+    audit(req, 'auth.password_reset_throttled', 'user', user.id, {}, { orgId: user.org_id });
+    return neutral();
+  }
+
+  const issued = issuePasswordResetToken(user.id, { ip: req.ip ?? null, userAgent: req.headers['user-agent'] });
+  const delivery = await emailService.sendPasswordReset({ to: user.email, ...issued });
+  if (!delivery.ok) {
+    // A message that was never accepted must not leave a usable link behind.
+    invalidatePasswordResetToken(issued.id);
+    audit(
+      req,
+      'auth.password_reset_email_failed',
+      'user', user.id,
+      { code: delivery.code ?? null, provider: 'resend' },
+      { orgId: user.org_id },
+    );
+    return neutral();
+  }
+  audit(req, 'auth.password_reset_email_sent', 'user', user.id, { provider: 'resend' }, { orgId: user.org_id });
+  return neutral();
+}));
+
+/**
+ * Complete a reset. The token is the only credential: no session, no user id and
+ * no email address from the client is trusted. Token consumption, the password
+ * write and session revocation happen in one transaction.
+ */
+router.post('/password/reset', rateLimit({ windowMs: 15 * 60 * 1000, max: 10, keyPrefix: 'password-reset', failMode: 'closed' }), asyncHandler(async (req, res) => {
+  const body = validate(resetSchema, req.body);
+  // scrypt runs outside the transaction so the lock is held only for the writes.
+  const passwordHash = await hashPasswordAsync(body.newPassword);
+  const result = resetPasswordWithToken({ token: body.token, passwordHash });
+  if (!result.ok) {
+    audit(
+      req,
+      'auth.password_reset_rejected',
+      'user', result.userId ?? null,
+      { reason: result.code },
+      result.orgId ? { orgId: result.orgId } : {},
+    );
+    const copy = {
+      expired: ['password_reset_expired', 'This reset link has expired. Request a new one.'],
+      used: ['password_reset_used', 'This reset link is no longer valid. Request a new one.'],
+    }[result.code] ?? ['password_reset_invalid', 'This reset link is not valid.'];
+    throw new ApiError(400, copy[0], copy[1]);
+  }
+
+  // Drop any cookie this browser still holds for the revoked sessions.
+  clearSessionCookie(res);
+  audit(req, 'auth.password_reset_completed', 'user', result.userId, { sessionsRevoked: result.sessionsRevoked }, { orgId: result.orgId });
+  return ok(res, { reset: true });
 }));
 
 router.post('/login', rateLimit({ windowMs: 15 * 60 * 1000, max: 12, keyPrefix: 'login', failMode: 'closed' }), asyncHandler(async (req, res) => {

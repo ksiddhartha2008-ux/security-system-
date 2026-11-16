@@ -51,6 +51,8 @@ Paginated endpoints add `meta`:
 | POST | `/auth/login` | public | Start a session, or return an MFA challenge |
 | POST | `/auth/verify-email` | public, token in body | Consume a verification link. 400 with `verification_expired`, `verification_used` or `verification_invalid` |
 | POST | `/auth/resend-verification` | session | Neutral 202 for any signed-in account. 3 per hour per client and 3 issued tokens per hour per account |
+| POST | `/auth/password/forgot` | public | Neutral 202 for every address. Sends one reset link only for an active, verified account. 5 per 15 minutes per client, 3 tokens per hour per account |
+| POST | `/auth/password/reset` | public, token in body | Consume a reset link and set the new password. 200 `{ reset: true }`, or 400 with `password_reset_expired`, `password_reset_used`, `password_reset_invalid`. Revokes every session for the account |
 | POST | `/auth/mfa/verify` | public with challenge cookie | Complete an MFA login |
 | POST | `/auth/logout` | any | Destroy the current session |
 | GET | `/auth/me` | any | User, organization and permission flags, including `emailVerified`. Reachable while unverified |

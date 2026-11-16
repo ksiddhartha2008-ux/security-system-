@@ -76,7 +76,7 @@ storage, no cross-tenant read found in reviewed code and tests.
 - Impact: availability and accountability risk; weak operational workarounds.
 - Recommended correction: one-time, hashed, short-lived reset tokens; constant response regardless of account existence; invalidate sessions on reset; audit both request and completion.
 - Required regression tests: unknown email returns the same response; token single use and expiry; sessions revoked; audit rows written.
-- Status: **MISSING**.
+- Status: **IMPLEMENTED, TESTED** (schema v9, single use hashed token, 30 minute expiry, session revocation, neutral request endpoint). Live mailbox delivery is **UNVERIFIED**: Resend accepted two messages, but this machine cannot read the destination inbox. See [PHASE-1.4-PASSWORD-RESET.md](PHASE-1.4-PASSWORD-RESET.md).
 
 #### SF-AUTH-04: Session hardening gaps
 

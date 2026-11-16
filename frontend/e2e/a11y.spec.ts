@@ -87,6 +87,20 @@ test.describe('accessibility', () => {
     }
   });
 
+  test('the account recovery pages are accessible in both themes', async ({ page }) => {
+    for (const theme of ['dark', 'light'] as const) {
+      for (const path of ['/forgot-password', '/reset-password?token=invalid-token-value-000000000000']) {
+        await page.goto(path);
+        await page.evaluate((value) => window.localStorage.setItem('sf-theme', value), theme);
+        await page.reload();
+        await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+        await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+        await page.waitForLoadState('networkidle');
+        await scan(page, `${path.split('?')[0].replace('/', '')}-${theme}`);
+      }
+    }
+  });
+
   test('the skip link is first and moves focus into the main region', async ({ page }) => {
     await page.goto('/overview');
     await page.waitForLoadState('networkidle');

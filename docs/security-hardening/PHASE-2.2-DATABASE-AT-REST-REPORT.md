@@ -124,7 +124,7 @@ Deleted: none.
 ## I. Test results
 
 ```
-npm test              236 tests, 232 passed, 4 skipped, 0 failed
+npm test              237 tests, 233 passed, 4 skipped, 0 failed
                       (skips: PostgreSQL, Redis, and two POSIX-only mode tests)
 npm run typecheck     clean
 npm run build         success (45 s)
@@ -134,12 +134,12 @@ npm run security:db-check  overall ATTENTION, 0 FAIL, applicationEncryption BLOC
 npm run backup:drill  15/15 checks
 ```
 
-New tests: 16 in `backend/tests/database-hardening.test.mjs` — pragmas, deleted row
+New tests: 17 in `backend/tests/database-hardening.test.mjs` — pragmas, deleted row
 absent, updated value absent, in-memory temp store, real modes, real chmod fix,
 production refusal with injected modes, Windows reporting, statused report with
 BLOCKED/UNVERIFIED, Windows NOT APPLICABLE, startup validation, production startup
-refusal, private staging directory, large WAL with repeated close, clean close, and
-backup/restore compatibility.
+refusal, malformed backup keyring refusal, private staging directory, large WAL
+with repeated close, clean close, and backup/restore compatibility.
 
 ## J. Performance
 

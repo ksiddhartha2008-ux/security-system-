@@ -239,6 +239,25 @@ test('startup validation accepts a safe database and reports each check', () => 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('production startup refuses a malformed backup keyring while development only reports it', () => {
+  const dir = scratch();
+  try {
+    const path = join(dir, 'keyring.db');
+    const db = openHardened(path);
+    db.exec('CREATE TABLE t (v TEXT)');
+    const dev = validateStartupSecurity({ dbPath: path, env: { NODE_ENV: 'test', BACKUP_ENCRYPTION_KEY: 'not-a-key' }, log: { warn: () => {} } });
+    assert.equal(dev.ok, false);
+    assert.equal(dev.checks.find((check) => check.id === 'backupConfig').status, CHECK.FAIL);
+    assert.throws(
+      () => validateStartupSecurity({ dbPath: path, env: { NODE_ENV: 'production', BACKUP_ENCRYPTION_KEY: 'not-a-key' }, log: { warn: () => {} } }),
+      (error) => error.code === 'database_startup_insecure',
+    );
+    const ok = validateStartupSecurity({ dbPath: path, env: { NODE_ENV: 'production', BACKUP_ENCRYPTION_KEY: randomBytes(32).toString('base64') }, log: { warn: () => {} } });
+    assert.equal(ok.ok, true);
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('production startup fails on a missing directory and development only reports it', () => {
   const dir = scratch();
   try {

@@ -1,6 +1,7 @@
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { loadKeyring } from '../backup/keys.js';
 
 /**
  * Database at-rest hardening.
@@ -218,16 +219,19 @@ export function createPrivateStagingDir(prefix = 'sf-staging-') {
   return dir;
 }
 
-/** Validate the backup keyring by presence, without printing anything about it. */
-async function backupConfigurationCheck(env) {
+/**
+ * Validate the backup keyring by loading it, without printing key material.
+ * A malformed keyring is a FAIL, not a warning: backups would silently stop
+ * working, and in production that is refused at startup.
+ */
+export function backupConfigurationCheck(env = process.env) {
   const configured = Boolean(String(env.BACKUP_ENCRYPTION_KEY ?? '').trim() || String(env.BACKUP_ENCRYPTION_KEYS ?? '').trim() || String(env.BACKUP_KEY_FILE ?? '').trim());
   if (!configured) {
     return { status: CHECK.WARNING, detail: 'No backup encryption key is configured; the backup command refuses to run until one is set.' };
   }
   try {
-    const { loadKeyring } = await import('../backup/keys.js');
     const ring = loadKeyring(env);
-    return { status: CHECK.PASS, detail: `Keyring loaded, active key id "${ring.activeId}", ${ring.ids.length} key(s). Volume and content are not printed.` };
+    return { status: CHECK.PASS, detail: `Keyring loaded, active key id "${ring.activeId}", ${ring.ids.length} key(s). Key material is never printed.` };
   } catch (error) {
     return { status: CHECK.FAIL, detail: `Backup key configuration is invalid (${error.code ?? 'error'}): ${String(error.message).slice(0, 160)}` };
   }
@@ -243,7 +247,7 @@ async function backupConfigurationCheck(env) {
  * host volume encryption is UNVERIFIED because no host was inspected. The overall
  * status is never PASS while either of those is unresolved.
  */
-export async function auditDatabaseSecurity({ db, dbPath, env = process.env }) {
+export function auditDatabaseSecurity({ db, dbPath, env = process.env }) {
   const checks = [];
   const add = (id, label, status, detail) => checks.push({ id, label, status, detail });
 
@@ -297,7 +301,7 @@ export async function auditDatabaseSecurity({ db, dbPath, env = process.env }) {
   add('secureDelete', 'Deleted content', CONNECTION_PRAGMAS.secure_delete === 'ON' ? CHECK.PASS : CHECK.FAIL, 'secure_delete=ON, applied on every connection in src/db.js');
   add('trustedSchema', 'Schema trust', CONNECTION_PRAGMAS.trusted_schema === 'OFF' ? CHECK.PASS : CHECK.FAIL, 'trusted_schema=OFF');
 
-  const backup = await backupConfigurationCheck(env);
+  const backup = backupConfigurationCheck(env);
   add('backupConfig', 'Backup encryption configuration', backup.status, backup.detail);
 
   const encryption = encryptionSupport(db);
@@ -364,8 +368,8 @@ export function validateStartupSecurity({ dbPath, env = process.env, log = conso
     if (staging) rmSync(staging, { recursive: true, force: true });
   }
 
-  const backupConfigured = Boolean(String(env.BACKUP_ENCRYPTION_KEY ?? '').trim() || String(env.BACKUP_ENCRYPTION_KEYS ?? '').trim() || String(env.BACKUP_KEY_FILE ?? '').trim());
-  add('backupConfig', 'Backup configuration', backupConfigured ? CHECK.PASS : CHECK.WARNING, backupConfigured ? 'a backup keyring is configured' : 'no backup key; the backup command will refuse to run');
+  const backup = backupConfigurationCheck(env);
+  add('backupConfig', 'Backup configuration', backup.status, backup.detail);
 
   const failures = checks.filter((check) => check.status === CHECK.FAIL);
   if (failures.length && env.NODE_ENV === 'production') {

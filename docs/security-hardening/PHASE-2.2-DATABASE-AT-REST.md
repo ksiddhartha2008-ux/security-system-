@@ -214,7 +214,7 @@ maintenance-window restore cleaner.
 | Directory writable by the service account | FAIL + refusal in production |
 | File modes 0700/0600 (POSIX) | chmod first; FAIL + refusal if they stay wide |
 | Private staging directory can be created and removed | FAIL + refusal if the temp location is unusable |
-| Backup keyring configured | WARNING when absent, FAIL in the report when malformed |
+| Backup keyring configured and loadable | WARNING when absent, FAIL when malformed, refused in production |
 | Database file exists | WARNING on first start |
 
 Development gets the same list with warnings, so Windows keeps working and the
@@ -268,7 +268,7 @@ scale this application runs, they are a few milliseconds per thousand writes.
 
 ## 15. Security tests
 
-`backend/tests/database-hardening.test.mjs` (16 cases, 2 POSIX-only skipped here):
+`backend/tests/database-hardening.test.mjs` (17 cases, 2 POSIX-only skipped here):
 
 1. every connection applies the hardened pragmas;
 2. a deleted row is absent from the file with `secure_delete=ON`, and the control
@@ -296,7 +296,7 @@ scale this application runs, they are a few milliseconds per thousand writes.
 ## 16. Test results
 
 ```
-npm test              236 tests, 232 pass, 4 skipped, 0 fail
+npm test              237 tests, 233 pass, 4 skipped, 0 fail
 npm run typecheck     clean
 npm run build         success
 npm run scan:secrets  clean

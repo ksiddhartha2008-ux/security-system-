@@ -21,6 +21,7 @@
     "check:astryx": "node scripts/check-astryx.mjs",
     "check:firewall": "node scripts/trishield-firewall-check.mjs",
     "backup": "node backend/scripts/backup.mjs",
-    "backup:drill": "node backend/scripts/restore-drill.mjs"
+    "backup:drill": "node backend/scripts/restore-drill.mjs",
+    "db:check": "node backend/scripts/db-security-check.mjs"
   }
 }

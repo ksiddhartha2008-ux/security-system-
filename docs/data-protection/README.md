@@ -73,7 +73,7 @@ an incident by the existing pipeline.
 | --- | --- | --- |
 | Argon2id in the protected website | CUSTOMER RESPONSIBILITY | SecureFlow never stores customer password hashes. The integration documentation recommends Argon2id in the shop's own stack. SecureFlow's own users use scrypt with per-user salts. |
 | Database audit log collector | BLOCKED | Needs a database audit export or a log shipper. No database audit source exists here. The SDK carries application-emitted database metadata only. |
-| Encryption at rest verification | NOT VERIFIED | Depends on the deployment volume, not the application. No production host exists to inspect. |
+| Encryption at rest | PARTIALLY IMPLEMENTED | The application cannot encrypt SQLite pages with `node:sqlite`; see `docs/security-hardening/PHASE-2.2-DATABASE-AT-REST-REPORT.md`. File modes, in-memory temp storage, zeroed deleted content and a checkpointing shutdown are implemented and tested; volume encryption is the operator's control and is UNVERIFIED here. |
 | Backup encryption | IMPLEMENTED, TESTED | AES-256-GCM with a versioned key outside the database, authenticated header, tamper detection before restore. See `docs/security-hardening/PHASE-2.1-ENCRYPTED-BACKUPS.md`. |
 | AI analysis of these events | NOT IMPLEMENTED | There is no model provider in this build. The prompt engine document states the same. Nothing here is labelled AI analysis. |
 | Automatic response (revoke key, lock account, block IP) | PARTIALLY IMPLEMENTED | API key revocation exists and is audited. Firewall blocks go through TriShield approval. Account lock and password reset in the customer application are not implemented. |

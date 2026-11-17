@@ -125,6 +125,8 @@ If the proxy does not forward `Host`, the origin check will reject writes. Keep 
 
 **Before real data:** confirm `NODE_ENV=production`, `SF_DEMO_MODE` unset, a bootstrap admin you control, HTTPS at the proxy, and that the demo workspace (if any) has been removed. Enable MFA for every admin from Settings, Security.
 
+**Database at rest.** The database file and its WAL are plaintext; `node:sqlite` cannot encrypt pages. Encrypt the volume (BitLocker, LUKS, an encrypted cloud disk) before storing real data. Verify with `manage-bde -status C:` on Windows or `lsblk -f` plus `cryptsetup status <name>` on Linux. The service account must own an `SF_DATA_DIR` with mode 0700; run with `UMask=0077`, and the server refuses to start in production if the database stays readable by other accounts. `npm run db:check` prints the real state, including `database_encryption_unavailable`, file modes, schema version and WAL size.
+
 **Backups.** Use the bundled tool, not a file copy: `npm run backup -- --source data/secureflow.db --out-dir backups --label nightly --keep 7`. It checkpoints WAL, snapshots with `VACUUM INTO`, encrypts with AES-256-GCM, verifies the artifact and prunes. `BACKUP_ENCRYPTION_KEY` (32 random bytes, base64) or `BACKUP_KEY_FILE` is required; without it the command refuses to run. Copy `evidence/` separately: the database holds the hashes, not the files. Full procedure and key rotation: `docs/security-hardening/BACKUP-RESTORE-DRILL.md`.
 
 **Upgrades.** Replace the application files, run the build, restart. Migrations are versioned with `PRAGMA user_version`; schema v1 applies once on an empty database. Future migrations must be additive and idempotent.

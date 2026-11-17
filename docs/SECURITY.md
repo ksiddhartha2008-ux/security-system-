@@ -16,6 +16,13 @@ This document describes what the application actually enforces, how it was verif
 - Password reset uses a single use token: 32 random bytes, only its SHA-256 hash stored, 30 minute expiry, revoked when a new one is issued. Consumption, the password write and session revocation happen in one transaction. The request endpoint answers the same neutral `202` for known, unknown, disabled and unverified addresses, and is limited to 5 requests per 15 minutes per client and 3 tokens per hour per account.
 - A completed reset deletes every session for the account, so a stolen cookie stops working, and clears the caller's cookies. MFA is not touched: an enrolled administrator still has to present a TOTP code after the reset.
 
+## Data at rest
+
+- The database is **not encrypted by the application**. `node:sqlite` has no cipher codec and SQLCipher is a fork, not an extension, so the file and its WAL are plaintext and confidentiality depends on volume encryption (BitLocker, LUKS, encrypted cloud disk). `npm run db:check` reports this rather than implying otherwise.
+- Every connection applies: `secure_delete=ON` (deleted and updated row images are zeroed, verified by scanning the file), `temp_store=MEMORY` (no plaintext spill to the OS temp directory), `trusted_schema=OFF`, WAL, `foreign_keys=ON`, `busy_timeout=5000`. `synchronous` stays at the SQLite default FULL; durability was not traded for benchmark numbers.
+- The data directory is created 0700 and the database, WAL, SHM and journal files are 0600 on POSIX, at open and at close. A production start refuses to continue if they stay readable by other accounts. Windows uses an NTFS ACL; the module says so instead of pretending the POSIX bits apply.
+- SIGINT and SIGTERM checkpoint the WAL before the handle closes, so a clean stop does not leave a populated `-wal` on disk.
+
 ## Authorization
 
 - Three roles: `viewer` (read), `analyst` (operational writes), `admin` (users, settings, integrations, rule enablement, deletion).
@@ -101,6 +108,8 @@ Run a real deployment with demo mode off, a bootstrap admin you control, and dem
 | In-process rate limits | Limits reset on restart and are per instance | Move to a shared store when scaling horizontally |
 | MFA is not enforced by organization policy | An admin can stay password-only | Enforce `mfaPolicy` at login with an enrolment-only session |
 | Session is not bound to a device fingerprint | A stolen cookie works until expiry | Rotate on privilege change and keep the session list short |
+| Host volume encryption is not verified by the app | A stolen disk yields a plaintext database and WAL | Enable BitLocker/LUKS, verify with the documented command, keep the recovery key in the secret store |
+| MFA secrets are plaintext in the database | A database read yields working TOTP secrets | Encrypt the column with its own key in a later phase |
 | Malware scanning not verified live | `scan_status` may be `not_scanned` or `error` if ClamAV is absent; production fails closed only when configured | Run ClamAV in staging and verify a clean and an infected sample |
 | Audit atomicity is partial | A crash between a business write and its audit insert can leave a gap | Wrap critical mutations in one transaction; website actions are tested for rollback |
 | Website launch gate G1 is blocked | There is no verified email requirement before adding a website | Keep `SF_WEBSITE_PROTECTION` off in production until email verification exists |

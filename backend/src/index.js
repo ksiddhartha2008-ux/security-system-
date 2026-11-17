@@ -3,7 +3,7 @@ import express from 'express';
 import { existsSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { migrate, db, get, nowIso } from './db.js';
+import { migrate, db, get, nowIso, closeDatabase } from './db.js';
 import { attachUser, checkOrigin, requireAuth, requireCsrf, requireVerifiedEmail, SESSION_COOKIE } from './lib/auth.js';
 import { errorHandler, notFoundHandler } from './lib/http.js';
 import { rateLimit, setRateLimitStore } from './lib/ratelimit.js';
@@ -393,7 +393,7 @@ if (websiteProtectionEnabled()) startWebsiteScheduler();
 function shutdown(signal) {
   console.log(`[secureflow] ${signal} received, closing server`);
   server.close(() => {
-    try { db.close(); } catch { /* already closed */ }
+    try { closeDatabase(); } catch { /* already closed */ }
     rateLimitStore.close?.().catch?.(() => {});
     process.exit(0);
   });

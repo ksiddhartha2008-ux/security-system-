@@ -124,7 +124,7 @@ storage, no cross-tenant read found in reviewed code and tests.
 - Impact: offline disclosure; deleted rows may remain in free pages.
 - Recommended correction: enable `PRAGMA secure_delete`, document and verify file permissions, require full-disk encryption on the host, keep the vault key outside the database.
 - Required regression tests: pragma asserted at startup; permission check script; deleted row not recoverable in a raw scan; vault requires the key.
-- Status: **IMPLEMENTED AND TESTED** as of 16 November 2026. Baseline status: PARTIALLY IMPLEMENTED. Evidence: ackend/tests/registration-enumeration.test.mjs, docs/security-hardening/PHASE-1.2-REGISTRATION-ENUMERATION.md.
+- Status: **PARTIALLY IMPLEMENTED, TESTED**. Phase 2.2 implements `secure_delete`, in-memory temp storage, `trusted_schema=OFF`, 0700/0600 modes with a production refusal, a checkpointing shutdown and a status command. Encrypting the database file is **BLOCKED**: `node:sqlite` 3.53.4 has no cipher codec and SQLCipher cannot be loaded. Host volume encryption is **UNVERIFIED** here. See [PHASE-2.2-DATABASE-AT-REST-REPORT.md](PHASE-2.2-DATABASE-AT-REST-REPORT.md).
 
 #### SF-RL-01: Default rate limiting is per process
 

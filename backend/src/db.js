@@ -3,20 +3,29 @@ import { readFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
+import {
+  applyConnectionPragmas, checkpointAndClose, enforceDatabasePermissions, ensureDataDirectory, secureDatabaseFiles,
+} from './services/database/hardening.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const rootDir = join(here, '..');
 export const dataDir = process.env.SF_DATA_DIR || join(rootDir, 'data');
 
-mkdirSync(dataDir, { recursive: true });
+ensureDataDirectory(dataDir);
 
 export const dbPath = process.env.SF_DB_PATH || join(dataDir, 'secureflow.db');
 
 export const db = new DatabaseSync(dbPath);
 
-db.exec('PRAGMA journal_mode = WAL;');
-db.exec('PRAGMA foreign_keys = ON;');
-db.exec('PRAGMA busy_timeout = 5000;');
+applyConnectionPragmas(db);
+secureDatabaseFiles(dbPath);
+enforceDatabasePermissions({ dbPath });
+
+export function closeDatabase() {
+  secureDatabaseFiles(dbPath);
+  checkpointAndClose(db);
+  secureDatabaseFiles(dbPath);
+}
 
 /** Apply SQL migrations once, tracked with PRAGMA user_version. */
 export function migrate() {

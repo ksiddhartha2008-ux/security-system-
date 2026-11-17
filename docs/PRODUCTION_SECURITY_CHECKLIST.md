@@ -44,6 +44,9 @@ No production deployment was performed. This is the gate to pass before one.
 - [ ] `CLAMAV_HOST` configured and reachable; a test upload reports `scan_status=clean`
 - [ ] If the scanner is configured and unavailable, uploads fail closed (503) in production
 - [ ] Evidence directory is not inside a web root
+- [ ] Volume encryption enabled and verified (BitLocker, LUKS or encrypted cloud disk)
+- [ ] `SF_DATA_DIR` owned by the service account with mode 0700, `UMask=0077` in the unit
+- [ ] `npm run db:check` shows only `database_encryption_unavailable`
 - [ ] Backup includes the database and evidence files together
 - [ ] SHA-256 verification of a sample artefact from the UI
 

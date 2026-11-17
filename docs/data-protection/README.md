@@ -74,7 +74,7 @@ an incident by the existing pipeline.
 | Argon2id in the protected website | CUSTOMER RESPONSIBILITY | SecureFlow never stores customer password hashes. The integration documentation recommends Argon2id in the shop's own stack. SecureFlow's own users use scrypt with per-user salts. |
 | Database audit log collector | BLOCKED | Needs a database audit export or a log shipper. No database audit source exists here. The SDK carries application-emitted database metadata only. |
 | Encryption at rest verification | NOT VERIFIED | Depends on the deployment volume, not the application. No production host exists to inspect. |
-| Backup encryption assessment | NOT IMPLEMENTED | The backup tool exists; an automated encryption assessment does not. Documented in `docs/remediation/BACKUP_RECOVERY_GUIDE.md`. |
+| Backup encryption | IMPLEMENTED, TESTED | AES-256-GCM with a versioned key outside the database, authenticated header, tamper detection before restore. See `docs/security-hardening/PHASE-2.1-ENCRYPTED-BACKUPS.md`. |
 | AI analysis of these events | NOT IMPLEMENTED | There is no model provider in this build. The prompt engine document states the same. Nothing here is labelled AI analysis. |
 | Automatic response (revoke key, lock account, block IP) | PARTIALLY IMPLEMENTED | API key revocation exists and is audited. Firewall blocks go through TriShield approval. Account lock and password reset in the customer application are not implemented. |
 | CVV or card data | NOT ACCEPTED | No field for it. The SDK allowlist has no payment attributes, and `card`/`cvv` keys are stripped. |

@@ -50,7 +50,7 @@ storage, no cross-tenant read found in reviewed code and tests.
 - Impact: offline password cracking and disclosure of security records.
 - Recommended correction: encrypt with a key from the deployment secret store (age or GPG), store the key separately, record create/download/restore in the audit log, and document a restore drill.
 - Required regression tests: encrypted backup cannot be read without the key; verify detects a modified file; prune keeps the retention count; restore into a temporary database passes integrity checks.
-- Status: **PARTIALLY IMPLEMENTED** (integrity and retention only).
+- Status: **IMPLEMENTED, TESTED** (AES-256-GCM, versioned keyring, authenticated header, atomic publication, verification before restore, retention, system chain audit). Evidence: [PHASE-2.1-ENCRYPTED-BACKUPS.md](PHASE-2.1-ENCRYPTED-BACKUPS.md) and a 15 check [restore drill](BACKUP-RESTORE-DRILL.md).
 
 ### Medium
 

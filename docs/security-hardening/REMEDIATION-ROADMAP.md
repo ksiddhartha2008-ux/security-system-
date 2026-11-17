@@ -10,7 +10,7 @@ item here is implemented yet.
 | --- | --- | --- | --- | --- |
 | 1 | SF-AUTH-01 Enforce MFA for administrators | One stolen admin password currently leads to full workspace and firewall approval rights | S | None; MFA already exists |
 | 2 | SF-AUTH-06 Stop registration enumeration | Small change, removes a free address oracle used for phishing | S | None |
-| 3 | SF-BKP-01 Encrypt backups and audit backup access | A copied backup is an offline copy of hashes, sessions and audit records | M | Secret store or key file outside the database |
+| 3 | SF-BKP-01 Encrypt backups and audit backup access (done in Phase 2.1) | A copied backup is an offline copy of hashes, sessions and audit records | M | Secret store or key file outside the database |
 | 4 | SF-AUTH-04 Session hardening | Shortens the replay window after cookie theft and removes the `NODE_ENV` trap | M | None |
 | 5 | SF-UPL-01 Require a scanner or block unscanned downloads in production | Evidence files are opened by analysts; an unset scanner currently stores `not_scanned` | M | ClamAV host, or a product decision to quarantine unscanned files |
 
@@ -46,7 +46,7 @@ self-service recovery.
 
 | Item | Findings | Scope | Required tests | Risk if deferred |
 | --- | --- | --- | --- | --- |
-| 2.1 Encrypted backups | SF-BKP-01 | Encrypt with a key from the deployment secret store, audit create/download/restore, document restore drill | Keyless restore fails; tamper detected; retention intact | High |
+| 2.1 Encrypted backups | SF-BKP-01 | Done: AES-256-GCM envelope with key id, versioned keyring outside the database, atomic publication, verification before restore, audit events, restore drill | Keyless restore fails; tamper detected; retention intact | High |
 | 2.2 Database at rest | SF-DB-01 | `PRAGMA secure_delete`, file mode check, host disk encryption requirement, vault key separation | Pragma asserted; deleted row not recoverable; vault requires key | Medium |
 | 2.3 Migration safety | SF-DB-02 | Pre-migration backup, upgrade test from each version, documented forward-fix path | Upgrade on a copy; failed migration leaves a usable database | Medium |
 | 2.4 Audit checkpoint | SF-AUD-01 | Export the chain head to an append-only sink, sign checkpoints, document the trust boundary | Tamper detected without a new anchor; append verifies | Medium |

@@ -4,11 +4,11 @@
 
 | Item | Status |
 | --- | --- |
-| Backup tool with integrity check and checksum | IMPLEMENTED, TESTED |
-| Restore tool with checksum and integrity verification | IMPLEMENTED, TESTED |
-| Restore rehearsal | TESTED locally against the sanitized demo database |
+| Encrypted backup tool (AES-256-GCM, versioned key) | IMPLEMENTED, TESTED |
+| Restore tool with authentication, decryption and integrity verification | IMPLEMENTED, TESTED |
+| Restore drill | TESTED, reproducible script, 15 checks ([BACKUP-RESTORE-DRILL.md](../security-hardening/BACKUP-RESTORE-DRILL.md)) |
 | Scheduled off site backup | NOT IMPLEMENTED, operational task |
-| Encryption at rest | NOT IMPLEMENTED, depends on the storage layer |
+| Key management | IMPLEMENTED: environment or key file, versioned keyring, rotation documented |
 
 ## 1. What must be backed up
 
@@ -33,12 +33,21 @@ node backend/scripts/backup.mjs \
 The tool:
 
 1. checkpoints the write ahead log
-2. creates a consistent copy with `VACUUM INTO`
-3. runs `PRAGMA integrity_check` on the copy
-4. writes a SHA-256 sidecar file
-5. removes older backups beyond the retention count
+2. creates a consistent snapshot with `VACUUM INTO` in a private temporary directory
+3. runs `PRAGMA integrity_check` on the snapshot
+4. encrypts it with AES-256-GCM into `<name>.sfbk` through a temp file, fsync and rename
+5. decrypts the artifact again to confirm it before publishing
+6. writes `.sha256` and `.meta.json` beside it
+7. removes older `*.sfbk` artifacts beyond the retention count
+8. removes the plaintext snapshot
 
-Output is JSON with the path, checksum, size, integrity result and how many old files were pruned.
+Output is JSON with the path, key id, checksum, sizes, schema version, integrity
+result, duration and how many old artifacts were pruned.
+
+The key is required. Without `BACKUP_ENCRYPTION_KEY`, `BACKUP_ENCRYPTION_KEYS` or
+`BACKUP_KEY_FILE` the command fails with `backup_key_missing` and writes nothing.
+There is no unencrypted mode, and no key is ever generated for you or stored beside
+an artifact.
 
 ## 3. Verify a backup
 
@@ -46,7 +55,13 @@ Output is JSON with the path, checksum, size, integrity result and how many old 
 node backend/scripts/backup.mjs --verify --backup /data/backups/secureflow-2026-11-13T02-00-00-000Z-nightly.db
 ```
 
-It compares the checksum sidecar and runs an integrity check. Exit code 1 means the file must not be used.
+It checks the envelope, finds the key by the id recorded in the authenticated header,
+compares the sidecar when present, decrypts to verify the GCM tag, then runs
+`PRAGMA integrity_check` and a schema check on the decrypted copy. Exit code 1 means
+the file must not be used.
+
+`--inspect` prints the header without needing the key: format version, algorithm,
+key id, creation time and size. Use it to find out which key an old artifact needs.
 
 ## 4. Restore
 
@@ -59,30 +74,32 @@ node backend/scripts/backup.mjs \
 
 Behaviour:
 
-- refuses to run if the checksum or integrity check fails
+- refuses to run unless the artifact passes authentication and deep verification
 - refuses to overwrite an existing database without `--force`
-- writes to a staging file, verifies it, keeps the previous database beside it as `<target>.pre-restore-<timestamp>`
-- moves the verified file into place
+- refuses when the target has a non-empty `-wal`, which means it is probably in use; `--allow-live` overrides that deliberately
+- decrypts into a private staging file, validates it, fsyncs it, and moves the verified file into place
+- keeps the previous database beside it as `<target>.pre-restore-<timestamp>`
+- removes stale `-wal` and `-shm` files so old pages cannot be replayed
 
 Stop the API before restoring. Sessions are stored in the database, so a restore also restores the sessions that existed at backup time. If that is not wanted, delete the `sessions` rows after the restore.
 
 ## 5. Tested evidence
 
-`backend/tests/backup.test.mjs`:
+`backend/tests/backup.test.mjs` (8 cases) covers the lifecycle: create, restore,
+target guard, pre-restore copy, stale WAL, retention, temporary files and a missing
+source. `backend/tests/backup-encryption.test.mjs` (16 cases) covers the crypto:
+no plaintext in the artifact, fresh nonce, right/wrong/missing key, tampered
+ciphertext, tag and header, unsupported version, non-database payload, rotation,
+key validation, locking, path traversal, audit redaction and file modes.
 
-1. a backup is written, hashed and passes an integrity check
-2. a restore reproduces the same organization, user and incident counts as the source
-3. a tampered checksum blocks the restore
-4. an existing target is not overwritten without force, and a safety copy is kept when forced
-5. retention keeps only the requested number of backups
-
-Run subset:
+Run:
 
 ```
-node --test backend/tests/backup.test.mjs
+node --test backend/tests/backup.test.mjs backend/tests/backup-encryption.test.mjs
+node backend/scripts/restore-drill.mjs
 ```
 
-Result on 13 November 2026: 5 tests, 5 passed.
+Result on 17 November 2026: 24 tests passed, drill 15/15.
 
 ## 6. Objectives
 

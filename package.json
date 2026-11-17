@@ -19,6 +19,8 @@
     "theme:build": "npm --prefix frontend run theme:build",
     "check:theme": "npm --prefix frontend run check:theme",
     "check:astryx": "node scripts/check-astryx.mjs",
-    "check:firewall": "node scripts/trishield-firewall-check.mjs"
+    "check:firewall": "node scripts/trishield-firewall-check.mjs",
+    "backup": "node backend/scripts/backup.mjs",
+    "backup:drill": "node backend/scripts/restore-drill.mjs"
   }
 }

@@ -12,7 +12,7 @@ import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import '../src/lib/loadEnv.js';
-import { auditDatabaseSecurity, secureDatabaseFiles } from '../src/services/database/hardening.js';
+import { auditDatabaseSecurity, secureDatabaseFiles, validateStartupSecurity } from '../src/services/database/hardening.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dbPath = resolve(process.env.SF_DB_PATH ?? join(here, '..', 'data', 'secureflow.db'));
@@ -22,24 +22,22 @@ if (!existsSync(dbPath)) {
   process.exit(1);
 }
 
-// Importing db.js would run migrations and open the application handle; the check
-// is deliberately read-only apart from tightening modes.
+// Importing db.js would run migrations and open the application handle; this check
+// is read-only and only tightens file modes that are already too wide.
 const { DatabaseSync } = await import('node:sqlite');
 const db = new DatabaseSync(dbPath, { readOnly: true });
 try {
-  // The live connection sets these; a read-only probe reports the defaults, so the
-  // report says what the application enforces and what this probe can observe.
-  const report = auditDatabaseSecurity({ db, dbPath });
-  const applied = secureDatabaseFiles(dbPath);
-  const modes = applied.filter((item) => item.path).map((item) => ({ path: item.path, applied: item.applied, mode: item.mode ?? null, reason: item.reason ?? null }));
+  const report = await auditDatabaseSecurity({ db, dbPath });
+  const applied = secureDatabaseFiles(dbPath).filter((item) => item.path).map((item) => ({ path: item.path, applied: item.applied, mode: item.mode ?? null, reason: item.reason ?? null }));
+  const startup = validateStartupSecurity({ dbPath, env: { ...process.env, NODE_ENV: 'development' }, log: { warn: () => {} } });
   const output = {
     ...report,
-    ok: report.ok,
-    note: 'applicationPragmas are applied on every connection in src/db.js; this probe is read-only, so it cannot observe another process. File modes and schema version are read from the real files.',
-    modes,
+    startup: startup.checks,
+    modes: applied,
+    note: 'applicationPragmas are applied on every connection in src/db.js; this probe is read-only. Checks marked BLOCKED or UNVERIFIED keep the overall status at ATTENTION.',
   };
   console.log(JSON.stringify(output, null, 2));
-  process.exit(output.ok ? 0 : 1);
+  process.exit(report.overall === 'FAIL' ? 1 : 0);
 } finally {
   db.close();
 }

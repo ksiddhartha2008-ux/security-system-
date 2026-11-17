@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, chmodSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { randomBytes } from 'node:crypto';
 import {
-  CONNECTION_PRAGMAS, DatabaseSecurityError, applyConnectionPragmas, auditDatabaseSecurity,
-  checkpointAndClose, encryptionSupport, enforceDatabasePermissions, ensureDataDirectory,
-  readConnectionPragmas, secureDatabaseFiles,
+  CHECK, CONNECTION_PRAGMAS, DatabaseSecurityError, applyConnectionPragmas, auditDatabaseSecurity,
+  checkpointAndClose, createPrivateStagingDir, encryptionSupport, enforceDatabasePermissions,
+  ensureDataDirectory, readConnectionPragmas, secureDatabaseFiles, validateStartupSecurity,
 } from '../src/services/database/hardening.js';
 import { createBackup, restoreBackup, verifyBackup } from '../scripts/backup.mjs';
 import { createKeyring } from '../src/services/backup/keys.js';
@@ -80,7 +80,7 @@ test('secure_delete also removes the previous value of an updated row', () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('temporary storage is in memory, so no temp file is created for a big sort', () => {
+test('temporary storage is in memory, so a big sort does not spill a file', () => {
   const dir = scratch();
   try {
     const db = openHardened(join(dir, 'sort.db'));
@@ -167,24 +167,128 @@ test('on Windows the module reports that POSIX modes do not apply instead of pre
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('the status report states that this SQLite build cannot encrypt the file', () => {
+test('the status report uses explicit statuses and never claims PASS while encryption is unresolved', async () => {
   const dir = scratch();
   try {
     const path = join(dir, 'report.db');
     const db = openHardened(path);
+    db.exec('CREATE TABLE users (id TEXT PRIMARY KEY)');
     const support = encryptionSupport(db);
     assert.equal(support.supported, false, 'node:sqlite has no cipher codec');
     assert.equal(support.cipherVersion, null);
 
-    const report = auditDatabaseSecurity({ db, dbPath: path });
-    assert.equal(report.ok, true);
-    assert.equal(report.encryption.supported, false);
+    const report = await auditDatabaseSecurity({ db, dbPath: path, env: { BACKUP_ENCRYPTION_KEY: randomBytes(32).toString('base64') } });
+    const byId = Object.fromEntries(report.checks.map((check) => [check.id, check.status]));
+    assert.equal(report.overall, 'ATTENTION', 'blocked and unverified checks keep it below PASS');
+    assert.equal(report.ok, true, 'no FAIL means the command exits zero');
+    assert.equal(byId.driver, CHECK.PASS);
+    assert.equal(byId.journalMode, CHECK.PASS);
+    assert.equal(byId.integrity, CHECK.PASS);
+    assert.equal(byId.tempStore, CHECK.PASS);
+    assert.equal(byId.secureDelete, CHECK.PASS);
+    assert.equal(byId.trustedSchema, CHECK.PASS);
+    assert.equal(byId.applicationEncryption, CHECK.BLOCKED);
+    assert.equal(byId.hostVolume, CHECK.UNVERIFIED);
+    assert.equal(byId.backupConfig, CHECK.PASS);
     assert.match(report.encryption.statement, /plaintext/);
-    assert.equal(report.database.journalMode, 'wal');
-    assert.equal(report.applicationPragmas.secure_delete, 'ON');
-    assert.deepEqual(report.findings, ['database_encryption_unavailable']);
-    assert.equal(report.hostVolume.status, 'UNVERIFIED');
     db.close();
+
+    const bareDb = new DatabaseSync(path, { readOnly: true });
+    try {
+      const bare = await auditDatabaseSecurity({ db: bareDb, dbPath: path, env: {} });
+      assert.equal(bare.checks.find((check) => check.id === 'backupConfig').status, CHECK.WARNING);
+      assert.equal(bare.overall, 'ATTENTION');
+    } finally { bareDb.close(); }
+
+    const brokenDb = new DatabaseSync(path, { readOnly: true });
+    try {
+      const broken = await auditDatabaseSecurity({ db: brokenDb, dbPath: path, env: { BACKUP_ENCRYPTION_KEY: 'not-a-key' } });
+      assert.equal(broken.checks.find((check) => check.id === 'backupConfig').status, CHECK.FAIL);
+      assert.equal(broken.overall, 'FAIL');
+      assert.equal(broken.ok, false);
+    } finally { brokenDb.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the Windows report marks POSIX mode checks as not applicable', { skip: POSIX }, async () => {
+  const dir = scratch();
+  try {
+    const path = join(dir, 'win-report.db');
+    const db = openHardened(path);
+    const report = await auditDatabaseSecurity({ db, dbPath: path, env: {} });
+    for (const id of ['directoryMode', 'databaseMode', 'walMode', 'shmMode']) {
+      assert.equal(report.checks.find((check) => check.id === id).status, CHECK.NOT_APPLICABLE, id);
+    }
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('startup validation accepts a safe database and reports each check', () => {
+  const dir = scratch();
+  try {
+    const path = join(dir, 'startup.db');
+    const db = openHardened(path);
+    db.exec('CREATE TABLE t (v TEXT)');
+    const result = validateStartupSecurity({ dbPath: path, env: { NODE_ENV: 'test', BACKUP_ENCRYPTION_KEY: randomBytes(32).toString('base64') }, log: { warn: () => {} } });
+    const byId = Object.fromEntries(result.checks.map((check) => [check.id, check.status]));
+    assert.equal(result.ok, true);
+    assert.equal(byId.directoryExists, CHECK.PASS);
+    assert.equal(byId.directoryWritable, CHECK.PASS);
+    assert.equal(byId.backupConfig, CHECK.PASS);
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('production startup fails on a missing directory and development only reports it', () => {
+  const dir = scratch();
+  try {
+    const blocker = join(dir, 'file.txt');
+    writeFileSync(blocker, 'not a directory', 'utf8');
+    const path = join(blocker, 'nested', 'db.sqlite');
+    const dev = validateStartupSecurity({ dbPath: path, env: { NODE_ENV: 'test' }, log: { warn: () => {} } });
+    assert.equal(dev.ok, false);
+    assert.equal(dev.checks.find((check) => check.id === 'directoryExists').status, CHECK.FAIL);
+    assert.throws(
+      () => validateStartupSecurity({ dbPath: path, env: { NODE_ENV: 'production' }, log: { warn: () => {} } }),
+      (error) => error.code === 'database_startup_insecure',
+    );
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the staging directory is created private and is never shared', () => {
+  const first = createPrivateStagingDir('sf-test-staging-');
+  try {
+    assert.equal(existsSync(first), true);
+    if (POSIX) assert.equal(statSync(first).mode & 0o777, 0o700);
+    const second = createPrivateStagingDir('sf-test-staging-');
+    try {
+      assert.notEqual(first, second);
+      if (POSIX) assert.equal(statSync(second).mode & 0o777, 0o700);
+    } finally { rmSync(second, { recursive: true, force: true }); }
+  } finally { rmSync(first, { recursive: true, force: true }); }
+});
+
+test('a clean close checkpoints a large WAL and tolerates a repeated close', () => {
+  const dir = scratch();
+  try {
+    const path = join(dir, 'large-wal.db');
+    const db = openHardened(path);
+    db.exec('CREATE TABLE t (v TEXT)');
+    db.exec('BEGIN IMMEDIATE');
+    for (let index = 0; index < 2000; index += 1) db.prepare('INSERT INTO t (v) VALUES (?)').run(`payload-${index}-${'x'.repeat(200)}`);
+    db.exec('COMMIT');
+    const walBefore = existsSync(`${path}-wal`) ? statSync(`${path}-wal`).size : 0;
+    assert.ok(walBefore > 0, 'the WAL has content before the checkpoint');
+    const first = checkpointAndClose(db);
+    assert.equal(first.checkpoint, 'ok');
+    assert.equal(first.closed, true);
+    assert.ok(!existsSync(`${path}-wal`) || statSync(`${path}-wal`).size === 0, 'the WAL is truncated');
+    const second = checkpointAndClose(db);
+    assert.equal(second.closed, false, 'a second close is reported, not thrown');
+    const reopened = new DatabaseSync(path, { readOnly: true });
+    try {
+      assert.equal(reopened.prepare('SELECT COUNT(*) AS c FROM t').get().c, 2000);
+    } finally { reopened.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

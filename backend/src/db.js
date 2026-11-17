@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import {
-  applyConnectionPragmas, checkpointAndClose, enforceDatabasePermissions, ensureDataDirectory, secureDatabaseFiles,
+  applyConnectionPragmas, checkpointAndClose, ensureDataDirectory, secureDatabaseFiles, validateStartupSecurity,
 } from './services/database/hardening.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -19,12 +19,16 @@ export const db = new DatabaseSync(dbPath);
 
 applyConnectionPragmas(db);
 secureDatabaseFiles(dbPath);
-enforceDatabasePermissions({ dbPath });
+// Fails closed in production when the directory, its modes or the staging path are
+// unsafe; warns with the exact limitation everywhere else.
+validateStartupSecurity({ dbPath });
 
 export function closeDatabase() {
   secureDatabaseFiles(dbPath);
-  checkpointAndClose(db);
+  const result = checkpointAndClose(db);
   secureDatabaseFiles(dbPath);
+  if (result.checkpoint !== 'ok') console.warn(`[db] WAL checkpoint on shutdown failed: ${result.checkpoint}. The WAL stays on disk and is replayed on the next start.`);
+  return result;
 }
 
 /** Apply SQL migrations once, tracked with PRAGMA user_version. */

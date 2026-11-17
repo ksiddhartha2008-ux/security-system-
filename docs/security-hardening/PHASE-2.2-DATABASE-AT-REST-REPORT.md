@@ -124,20 +124,22 @@ Deleted: none.
 ## I. Test results
 
 ```
-npm test              231 tests, 227 passed, 4 skipped, 0 failed
+npm test              236 tests, 232 passed, 4 skipped, 0 failed
                       (skips: PostgreSQL, Redis, and two POSIX-only mode tests)
 npm run typecheck     clean
 npm run build         success (45 s)
 npm run scan:secrets  clean
 npm audit --omit=dev  0 vulnerabilities in backend and frontend
-npm run db:check      ok: true, findings ["database_encryption_unavailable"]
+npm run security:db-check  overall ATTENTION, 0 FAIL, applicationEncryption BLOCKED, hostVolume UNVERIFIED
 npm run backup:drill  15/15 checks
 ```
 
-New tests: 11 in `backend/tests/database-hardening.test.mjs` — pragmas, deleted
-row absent, updated value absent, in-memory temp store, real modes, real chmod fix,
-production refusal with injected modes, Windows reporting, encryption-state report,
-clean close checkpoint, backup/restore compatibility.
+New tests: 16 in `backend/tests/database-hardening.test.mjs` — pragmas, deleted row
+absent, updated value absent, in-memory temp store, real modes, real chmod fix,
+production refusal with injected modes, Windows reporting, statused report with
+BLOCKED/UNVERIFIED, Windows NOT APPLICABLE, startup validation, production startup
+refusal, private staging directory, large WAL with repeated close, clean close, and
+backup/restore compatibility.
 
 ## J. Performance
 
@@ -185,10 +187,12 @@ because none was needed.
 
 Evidence for the completed part: pragmas applied on every open and asserted by
 test; deleted and updated values proven absent from the file by raw scans with a
-control; private modes enforced and a production refusal exercised; checkpoint on
-shutdown verified; in-memory temp storage asserted; backup, verify and restore
-re-run against a hardened database; restore drill 15/15; full suite 227 passing;
-`db:check` reporting the true encryption state.
+control; private modes enforced, a private staging directory created, and a
+production startup refusal exercised; checkpoint on shutdown verified over a large
+WAL and made safe against a repeated close and a repeated signal; in-memory temp
+storage asserted; backup, verify and restore re-run against a hardened database;
+restore drill 15/15; full suite 232 passing; `security:db-check` reporting the true
+encryption state with explicit statuses.
 
 Evidence for the incomplete part: `PRAGMA cipher_version` is empty,
 `compile_options` contains no codec, and a file attached with `KEY` still starts

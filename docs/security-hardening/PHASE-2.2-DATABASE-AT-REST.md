@@ -17,12 +17,12 @@ Related documents: [audit](PHASE-2.2-DATABASE-AUDIT.md),
 | --- | --- |
 | Database file encryption by the application | **BLOCKED**: `node:sqlite` 3.53.4 has no cipher codec and cannot load SQLCipher |
 | Host volume encryption | **UNVERIFIED**: a host property; commands documented, no host to inspect |
-| Restrictive file modes | IMPLEMENTED, enforced at open, refused in production when they stay wide |
+| Restrictive file modes | IMPLEMENTED, enforced at open and close, startup validation refused in production when they stay wide |
 | WAL and SHM protection | IMPLEMENTED: same modes, checkpoint on clean shutdown |
-| Temporary database files | IMPLEMENTED: `temp_store=MEMORY`, no spill to the OS temp directory |
+| Temporary database files | IMPLEMENTED: `temp_store=MEMORY`, private staging directories |
 | Deleted and updated content | IMPLEMENTED: `secure_delete=ON`, proven by raw file scans |
-| At-rest status command | IMPLEMENTED: `npm run db:check` |
-| Regression | 231 backend tests, 227 pass, 4 skipped, 0 fail |
+| At-rest status command | IMPLEMENTED: `npm run security:db-check` (alias `db:check`), explicit PASS/FAIL/WARNING/BLOCKED/UNVERIFIED statuses |
+| Regression | 236 backend tests, 232 pass, 4 skipped, 0 fail |
 
 ## 2. Initial audit findings
 
@@ -204,6 +204,48 @@ the application, verify the artifact, restore with `--force`, validate, start. T
 new shutdown path checkpoints the WAL before the process exits, which makes a
 maintenance-window restore cleaner.
 
+## 13a. Startup validation and status command
+
+`validateStartupSecurity` runs from `db.js` before the server listens:
+
+| Check | Action |
+| --- | --- |
+| Directory exists | FAIL + refusal in production |
+| Directory writable by the service account | FAIL + refusal in production |
+| File modes 0700/0600 (POSIX) | chmod first; FAIL + refusal if they stay wide |
+| Private staging directory can be created and removed | FAIL + refusal if the temp location is unusable |
+| Backup keyring configured | WARNING when absent, FAIL in the report when malformed |
+| Database file exists | WARNING on first start |
+
+Development gets the same list with warnings, so Windows keeps working and the
+limitation is visible instead of silent.
+
+`npm run security:db-check` (alias `npm run db:check`) prints one entry per
+requirement with an explicit status and an overall verdict that is never PASS while
+a BLOCKED or UNVERIFIED requirement remains:
+
+| Check | Expected status here |
+| --- | --- |
+| driver, sqliteVersion, databaseExists, schemaVersion, journalMode | PASS |
+| integrity (`PRAGMA integrity_check`) | PASS |
+| directoryMode, databaseMode, walMode, shmMode | PASS on POSIX, NOT APPLICABLE on Windows (ACL instead) |
+| tempStore, secureDelete, trustedSchema | PASS, from the settings the application applies |
+| backupConfig | PASS with a keyring, WARNING without, FAIL when malformed |
+| applicationEncryption | BLOCKED: no cipher codec |
+| hostVolume | UNVERIFIED |
+
+Observed on this host: `overall: ATTENTION`, no FAIL, exit code 0. The command opens
+the database read-only, changes no record, deletes nothing and prints no secret.
+
+## 13b. Shutdown behaviour
+
+SIGINT and SIGTERM set a single "shutting down" flag, stop accepting connections,
+let in-flight requests finish, then checkpoint and close. A repeated signal logs and
+returns instead of starting a second close; a five second timeout closes the
+database anyway and records that it was a timeout. `checkpointAndClose` returns
+`{checkpoint, closed}`; a checkpoint blocked by a reader is logged as a warning and
+the WAL is replayed on the next start, never deleted by hand.
+
 ## 14. Performance measurements
 
 `node backend/scripts/db-bench.mjs 5000`, medians of three alternating rounds on
@@ -226,7 +268,7 @@ scale this application runs, they are a few milliseconds per thousand writes.
 
 ## 15. Security tests
 
-`backend/tests/database-hardening.test.mjs` (11 cases, 2 POSIX-only skipped here):
+`backend/tests/database-hardening.test.mjs` (16 cases, 2 POSIX-only skipped here):
 
 1. every connection applies the hardened pragmas;
 2. a deleted row is absent from the file with `secure_delete=ON`, and the control
@@ -240,18 +282,26 @@ scale this application runs, they are a few milliseconds per thousand writes.
 8. Windows reports that POSIX modes do not apply instead of pretending;
 9. the status report states the SQLite build cannot encrypt the file;
 10. a clean close checkpoints the WAL, keeps the data and passes integrity;
-11. Phase 2.1 create/verify/restore still work, and the restored file is plaintext
-    as documented.
+11. the status report uses explicit statuses, reports BLOCKED and UNVERIFIED, and
+    flips to FAIL on a malformed backup key;
+12. Windows marks the POSIX mode checks NOT APPLICABLE;
+13. startup validation accepts a safe database and reports each check;
+14. production startup refuses a missing or unwritable directory while development
+    only reports it;
+15. a staging directory is created private and unique;
+16. a large WAL is truncated on close, a second close is reported instead of
+    thrown, and Phase 2.1 create/verify/restore still work with the restored file
+    plaintext as documented.
 
 ## 16. Test results
 
 ```
-npm test              231 tests, 227 pass, 4 skipped, 0 fail
+npm test              236 tests, 232 pass, 4 skipped, 0 fail
 npm run typecheck     clean
 npm run build         success
 npm run scan:secrets  clean
 npm audit --omit=dev  0 vulnerabilities (backend, frontend)
-npm run db:check      ok: true, findings: ["database_encryption_unavailable"]
+npm run security:db-check  overall ATTENTION, 0 FAIL, applicationEncryption BLOCKED, hostVolume UNVERIFIED
 npm run backup:drill  15/15
 ```
 
@@ -281,8 +331,9 @@ covered here through the injected mode reader.
 1. Enable volume encryption before storing real data.
 2. Run the service as its own account; set `UMask=0077` in the unit.
 3. Point `SF_DATA_DIR` at a directory that account owns with mode 0700.
-4. Run `npm run db:check` after the first start and record `findings`; it must show
-   only `database_encryption_unavailable`.
+4. Run `npm run security:db-check` after the first start; every check must be PASS
+   or NOT APPLICABLE except `applicationEncryption` (BLOCKED) and `hostVolume`
+   (UNVERIFIED), which the operator closes by verifying volume encryption.
 5. In production the process refuses to start with world readable database files.
 6. Keep the backup key and the volume recovery key in the secret store, separately.
 

@@ -1,13 +1,13 @@
 import { Buffer } from 'node:buffer';
 import { createHash, randomBytes } from 'node:crypto';
 import {
-  closeSync, createReadStream, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync,
+  closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync,
   readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync, fsyncSync, chmodSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { decryptFile, encryptFile, inspectBackup, syncDirectory } from './encryption.js';
+import { createPrivateStagingDir } from '../database/hardening.js';
 import { BackupFormatError } from './format.js';
 import { BackupKeyError, loadKeyring } from './keys.js';
 
@@ -64,11 +64,8 @@ function sha256File(path) {
   });
 }
 
-function privateDir(prefix = 'sf-backup-') {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  try { chmodSync(dir, 0o700); } catch { /* Windows has no POSIX modes */ }
-  return dir;
-}
+// One implementation of "private staging directory", shared with startup checks.
+const privateDir = (prefix = 'sf-backup-') => createPrivateStagingDir(prefix);
 
 /** Overwrite the snapshot with zeros before unlinking. Best effort only. */
 function shred(path) {

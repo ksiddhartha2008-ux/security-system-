@@ -18,9 +18,9 @@ This document describes what the application actually enforces, how it was verif
 
 ## Data at rest
 
-- The database is **not encrypted by the application**. `node:sqlite` has no cipher codec and SQLCipher is a fork, not an extension, so the file and its WAL are plaintext and confidentiality depends on volume encryption (BitLocker, LUKS, encrypted cloud disk). `npm run db:check` reports this rather than implying otherwise.
+- The database is **not encrypted by the application**. `node:sqlite` has no cipher codec and SQLCipher is a fork, not an extension, so the file and its WAL are plaintext and confidentiality depends on volume encryption (BitLocker, LUKS, encrypted cloud disk). `npm run security:db-check` reports this rather than implying otherwise, and never returns an overall PASS while the file encryption is blocked or the host volume is unverified.
 - Every connection applies: `secure_delete=ON` (deleted and updated row images are zeroed, verified by scanning the file), `temp_store=MEMORY` (no plaintext spill to the OS temp directory), `trusted_schema=OFF`, WAL, `foreign_keys=ON`, `busy_timeout=5000`. `synchronous` stays at the SQLite default FULL; durability was not traded for benchmark numbers.
-- The data directory is created 0700 and the database, WAL, SHM and journal files are 0600 on POSIX, at open and at close. A production start refuses to continue if they stay readable by other accounts. Windows uses an NTFS ACL; the module says so instead of pretending the POSIX bits apply.
+- The data directory is created 0700 and the database, WAL, SHM and journal files are 0600 on POSIX, at open and at close. A production start refuses to continue if they stay readable by other accounts, or if the data directory is missing, unwritable or the staging path is unusable. Windows uses an NTFS ACL; the module says so instead of pretending the POSIX bits apply.
 - SIGINT and SIGTERM checkpoint the WAL before the handle closes, so a clean stop does not leave a populated `-wal` on disk.
 
 ## Authorization

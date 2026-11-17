@@ -390,14 +390,36 @@ const server = app.listen(PORT, () => {
 
 if (websiteProtectionEnabled()) startWebsiteScheduler();
 
+let shuttingDown = false;
+let finalized = false;
+
+function finalizeShutdown(reason) {
+  if (finalized) return;
+  finalized = true;
+  try {
+    const result = closeDatabase();
+    if (result.checkpoint !== 'ok') console.warn(`[secureflow] WAL checkpoint failed (${reason}): ${result.checkpoint}`);
+  } catch (error) {
+    console.error(`[secureflow] database close failed (${reason}): ${error.message}`);
+  }
+  rateLimitStore.close?.().catch?.(() => {});
+  process.exit(0);
+}
+
 function shutdown(signal) {
+  if (shuttingDown) {
+    console.log(`[secureflow] ${signal} received, shutdown already in progress`);
+    return;
+  }
+  shuttingDown = true;
   console.log(`[secureflow] ${signal} received, closing server`);
-  server.close(() => {
-    try { closeDatabase(); } catch { /* already closed */ }
-    rateLimitStore.close?.().catch?.(() => {});
-    process.exit(0);
-  });
-  setTimeout(() => process.exit(0), 4000).unref();
+  // Stop accepting connections, let in flight requests finish, then checkpoint and
+  // close. A second signal does not start a concurrent close.
+  server.close(() => finalizeShutdown('closed'));
+  setTimeout(() => {
+    console.warn('[secureflow] shutdown took longer than 5s; closing the database anyway');
+    finalizeShutdown('timeout');
+  }, 5000).unref();
 }
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));

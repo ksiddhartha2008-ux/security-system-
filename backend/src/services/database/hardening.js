@@ -1,4 +1,6 @@
-import { chmodSync, existsSync, mkdirSync, statSync } from 'node:fs';
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 /**
  * Database at-rest hardening.
@@ -157,14 +159,27 @@ export function enforceDatabasePermissions({
   return { enforced: true, platform, unsafe, results };
 }
 
-/** Best effort checkpoint so a clean shutdown does not leave a populated WAL. */
+/**
+ * Checkpoint so a clean shutdown does not leave a populated WAL, then close.
+ * Returns the outcome instead of throwing, so a shutdown path can log it; calling
+ * it twice, or on an already closed handle, is safe.
+ */
 export function checkpointAndClose(db) {
+  let checkpoint = 'ok';
   try {
     db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
-  } catch { /* a read-only or already closed handle is fine */ }
+  } catch (error) {
+    // A handle that is already closed, or a checkpoint blocked by a reader, is not
+    // fatal: the WAL is a valid file and is replayed on the next open.
+    checkpoint = String(error?.message ?? error).slice(0, 160);
+  }
+  let closed = true;
   try {
     db.close();
-  } catch { /* already closed */ }
+  } catch {
+    closed = false;
+  }
+  return { checkpoint, closed };
 }
 
 /** Does this SQLite build have an encryption codec (SQLCipher)? */
@@ -186,70 +201,178 @@ export function encryptionSupport(db) {
   return { cipherVersion, codecOptions, supported: Boolean(cipherVersion) };
 }
 
+/** Explicit statuses for the at-rest report. */
+export const CHECK = Object.freeze({
+  PASS: 'PASS',
+  FAIL: 'FAIL',
+  WARNING: 'WARNING',
+  BLOCKED: 'BLOCKED',
+  UNVERIFIED: 'UNVERIFIED',
+  NOT_APPLICABLE: 'NOT APPLICABLE',
+});
+
+/** Create a staging directory that only this account can read. */
+export function createPrivateStagingDir(prefix = 'sf-staging-') {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  restrictPermissions(dir, DIR_MODE);
+  return dir;
+}
+
+/** Validate the backup keyring by presence, without printing anything about it. */
+async function backupConfigurationCheck(env) {
+  const configured = Boolean(String(env.BACKUP_ENCRYPTION_KEY ?? '').trim() || String(env.BACKUP_ENCRYPTION_KEYS ?? '').trim() || String(env.BACKUP_KEY_FILE ?? '').trim());
+  if (!configured) {
+    return { status: CHECK.WARNING, detail: 'No backup encryption key is configured; the backup command refuses to run until one is set.' };
+  }
+  try {
+    const { loadKeyring } = await import('../backup/keys.js');
+    const ring = loadKeyring(env);
+    return { status: CHECK.PASS, detail: `Keyring loaded, active key id "${ring.activeId}", ${ring.ids.length} key(s). Volume and content are not printed.` };
+  } catch (error) {
+    return { status: CHECK.FAIL, detail: `Backup key configuration is invalid (${error.code ?? 'error'}): ${String(error.message).slice(0, 160)}` };
+  }
+}
+
 /**
  * One report for the CLI and the tests.
  *
  * Connection settings are reported as what the application applies on every open
- * (CONNECTION_PRAGMAS), not as what a short-lived probe handle happens to have:
- * a read-only probe would always look unsafe. Persistent properties and file
- * modes come from the real file.
+ * (CONNECTION_PRAGMAS), not as what a short-lived probe handle happens to have.
+ * Persistent properties, integrity and file modes come from the real file.
+ * Application-level encryption is BLOCKED because this driver has no codec, and
+ * host volume encryption is UNVERIFIED because no host was inspected. The overall
+ * status is never PASS while either of those is unresolved.
  */
-export function auditDatabaseSecurity({ db, dbPath }) {
+export async function auditDatabaseSecurity({ db, dbPath, env = process.env }) {
+  const checks = [];
+  const add = (id, label, status, detail) => checks.push({ id, label, status, detail });
+
+  add('driver', 'SQLite driver', CHECK.PASS, 'node:sqlite (built into Node)');
+  let sqliteVersion = null;
   let journalMode = null;
   let schemaVersion = null;
+  let integrity = null;
   try {
-    const row = db.prepare('PRAGMA journal_mode').get();
-    journalMode = row ? String(Object.values(row)[0]).toLowerCase() : null;
+    sqliteVersion = db.prepare('SELECT sqlite_version() AS v').get()?.v ?? null;
+    journalMode = String(Object.values(db.prepare('PRAGMA journal_mode').get() ?? {})[0] ?? '').toLowerCase();
     schemaVersion = db.prepare('PRAGMA user_version').get()?.user_version ?? null;
-  } catch { /* unreadable database is reported by the CLI */ }
+    integrity = String(Object.values(db.prepare('PRAGMA integrity_check').get() ?? {})[0] ?? 'unknown');
+  } catch (error) {
+    add('read', 'Database readable', CHECK.FAIL, String(error.message).slice(0, 160));
+  }
+  if (sqliteVersion) add('sqliteVersion', 'SQLite version', CHECK.PASS, String(sqliteVersion));
 
-  const encryption = encryptionSupport(db);
+  const exists = existsSync(dbPath);
+  add('databaseExists', 'Database file exists', exists ? CHECK.PASS : CHECK.FAIL, dbPath);
+  add('schemaVersion', 'Schema version', schemaVersion === null ? CHECK.WARNING : CHECK.PASS, String(schemaVersion ?? 'unknown'));
+  add('journalMode', 'Journal mode', journalMode === 'wal' ? CHECK.PASS : CHECK.FAIL, journalMode || 'unknown');
+  add('integrity', 'Integrity check', integrity === 'ok' ? CHECK.PASS : CHECK.FAIL, integrity ?? 'unknown');
+
   const files = [];
   for (const path of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
     if (!existsSync(path)) continue;
-    let size = null;
-    let mode = null;
     try {
       const stats = statSync(path);
-      size = stats.size;
-      mode = (stats.mode & 0o777).toString(8);
+      files.push({ path, size: stats.size, mode: (stats.mode & 0o777).toString(8) });
     } catch { /* raced with a checkpoint */ }
-    files.push({ path, size, mode });
   }
   const dir = dbPath.replace(/[\\/][^\\/]+$/, '');
-  const dirMode = dir && existsSync(dir) ? (modeOf(dir) ?? 0).toString(8) : null;
+  const dirMode = dir && existsSync(dir) ? (modeOf(dir) ?? 0) : null;
 
-  const findings = [];
-  if (!encryption.supported) findings.push('database_encryption_unavailable');
-  if (POSIX && dirMode && (Number.parseInt(dirMode, 8) & 0o077) !== 0) findings.push('directory_mode_too_open');
-  if (POSIX && files.some((file) => file.mode && (Number.parseInt(file.mode, 8) & 0o077) !== 0)) findings.push('file_mode_too_open');
-  if (journalMode !== 'wal') findings.push('wal_not_enabled');
+  if (POSIX) {
+    add('directoryMode', 'Database directory mode', dirMode !== null && (dirMode & 0o077) === 0 ? CHECK.PASS : CHECK.FAIL, dirMode === null ? 'missing' : `0${dirMode.toString(8)}`);
+    const dbFile = files.find((file) => file.path === dbPath);
+    add('databaseMode', 'Database file mode', dbFile && (Number.parseInt(dbFile.mode, 8) & 0o077) === 0 ? CHECK.PASS : CHECK.FAIL, dbFile ? `0${dbFile.mode}` : 'missing');
+    for (const suffix of ['-wal', '-shm']) {
+      const file = files.find((item) => item.path === `${dbPath}${suffix}`);
+      add(suffix === '-wal' ? 'walMode' : 'shmMode', suffix === '-wal' ? 'WAL mode' : 'SHM mode', file ? ((Number.parseInt(file.mode, 8) & 0o077) === 0 ? CHECK.PASS : CHECK.FAIL) : CHECK.NOT_APPLICABLE, file ? `0${file.mode}` : 'absent, nothing to check');
+    }
+  } else {
+    for (const [id, label] of [['directoryMode', 'Database directory mode'], ['databaseMode', 'Database file mode'], ['walMode', 'WAL mode'], ['shmMode', 'SHM mode']]) {
+      add(id, label, CHECK.NOT_APPLICABLE, 'POSIX modes do not apply on Windows; use an NTFS ACL that grants only the service account.');
+    }
+  }
+
+  add('tempStore', 'Temporary storage', String(CONNECTION_PRAGMAS.temp_store).toUpperCase() === 'MEMORY' ? CHECK.PASS : CHECK.FAIL, 'temp_store=MEMORY, applied on every connection in src/db.js');
+  add('secureDelete', 'Deleted content', CONNECTION_PRAGMAS.secure_delete === 'ON' ? CHECK.PASS : CHECK.FAIL, 'secure_delete=ON, applied on every connection in src/db.js');
+  add('trustedSchema', 'Schema trust', CONNECTION_PRAGMAS.trusted_schema === 'OFF' ? CHECK.PASS : CHECK.FAIL, 'trusted_schema=OFF');
+
+  const backup = await backupConfigurationCheck(env);
+  add('backupConfig', 'Backup encryption configuration', backup.status, backup.detail);
+
+  const encryption = encryptionSupport(db);
+  add('applicationEncryption', 'Application-level database encryption', CHECK.BLOCKED, encryption.supported
+    ? 'The SQLite build reports a cipher codec.'
+    : 'node:sqlite 3.53.4 has no cipher codec and SQLCipher cannot be loaded; database and WAL pages are plaintext.');
+  add('hostVolume', 'Host volume encryption', CHECK.UNVERIFIED, 'A host property. Verify with manage-bde -status (Windows) or lsblk -f plus cryptsetup status (Linux).');
+
+  const blocking = checks.filter((check) => check.status === CHECK.FAIL);
+  const unresolved = checks.filter((check) => check.status === CHECK.BLOCKED || check.status === CHECK.UNVERIFIED);
+  const overall = blocking.length ? 'FAIL' : unresolved.length ? 'ATTENTION' : 'PASS';
 
   return {
-    // Encryption of the file is not available in this runtime; that is a documented
-    // limitation, not a check failure. Everything else must pass.
-    ok: findings.filter((item) => item !== 'database_encryption_unavailable').length === 0,
+    // PASS only when every requirement is satisfied and nothing is unresolved.
+    overall,
+    ok: blocking.length === 0,
     platform: process.platform,
-    database: {
-      path: dbPath,
-      schemaVersion,
-      journalMode,
-      directoryMode: dirMode,
-      files,
-    },
+    database: { path: dbPath, schemaVersion, journalMode, integrity, directoryMode: dirMode === null ? null : `0${dirMode.toString(8)}`, files },
     applicationPragmas: CONNECTION_PRAGMAS,
     encryption: {
       supported: encryption.supported,
       cipherVersion: encryption.cipherVersion,
       codecOptions: encryption.codecOptions,
-      statement: encryption.supported
-        ? 'The SQLite build reports a cipher codec.'
-        : 'The SQLite build has no encryption codec. The database and WAL files are plaintext; protect the volume with BitLocker, LUKS or an encrypted cloud disk.',
+      statement: encryption.supported ? 'The SQLite build reports a cipher codec.' : 'The SQLite build has no encryption codec. The database and WAL files are plaintext; protect the volume with BitLocker, LUKS or an encrypted cloud disk.',
     },
-    hostVolume: {
-      status: 'UNVERIFIED',
-      note: 'Volume encryption is a host property. Verify with manage-bde -status (Windows) or lsblk -f plus cryptsetup status (Linux).',
-    },
-    findings,
+    checks,
   };
+}
+
+/**
+ * Startup validation. Runs before the server accepts traffic and fails closed in
+ * production when a required check fails. Development keeps working, with warnings
+ * that state exactly what is not verified.
+ */
+export function validateStartupSecurity({ dbPath, env = process.env, log = console, platform = process.platform, modeReader = null } = {}) {
+  const dir = dbPath.replace(/[\\/][^\\/]+$/, '');
+  const checks = [];
+  const add = (id, label, status, detail) => checks.push({ id, label, status, detail });
+
+  add('directoryExists', 'Database directory exists', dir && existsSync(dir) ? CHECK.PASS : CHECK.FAIL, dir || 'no directory');
+  if (dir && existsSync(dir)) {
+    let writable = false;
+    try { accessSync(dir, constants.W_OK); writable = true; } catch { writable = false; }
+    add('directoryWritable', 'Database directory writable', writable ? CHECK.PASS : CHECK.FAIL, writable ? 'yes' : 'the service account cannot write here');
+  }
+  add('databaseExists', 'Database file exists', existsSync(dbPath) ? CHECK.PASS : CHECK.WARNING, existsSync(dbPath) ? 'present' : 'created on first start');
+
+  const permissions = enforceDatabasePermissions({ dbPath, env, log, platform, modeReader });
+  if (permissions.enforced) {
+    add('permissions', 'File modes', permissions.unsafe.length === 0 ? CHECK.PASS : (env.NODE_ENV === 'production' ? CHECK.FAIL : CHECK.WARNING), permissions.unsafe.length === 0 ? '0700 directory, 0600 files' : permissions.unsafe.map((item) => `${item.path} ${item.mode}`).join(', '));
+  } else {
+    add('permissions', 'File modes', CHECK.NOT_APPLICABLE, permissions.note);
+  }
+
+  // A staging directory must be creatable in the temp location, private, and
+  // removed immediately: this proves the backup path can run here.
+  let staging = null;
+  try {
+    staging = createPrivateStagingDir('sf-startup-');
+    add('staging', 'Private staging directory', platform === 'win32' ? CHECK.NOT_APPLICABLE : CHECK.PASS, platform === 'win32' ? 'POSIX modes do not apply; ACLs govern this directory.' : 'created 0700 in the temporary directory');
+  } catch (error) {
+    add('staging', 'Private staging directory', CHECK.FAIL, String(error.message).slice(0, 160));
+  } finally {
+    if (staging) rmSync(staging, { recursive: true, force: true });
+  }
+
+  const backupConfigured = Boolean(String(env.BACKUP_ENCRYPTION_KEY ?? '').trim() || String(env.BACKUP_ENCRYPTION_KEYS ?? '').trim() || String(env.BACKUP_KEY_FILE ?? '').trim());
+  add('backupConfig', 'Backup configuration', backupConfigured ? CHECK.PASS : CHECK.WARNING, backupConfigured ? 'a backup keyring is configured' : 'no backup key; the backup command will refuse to run');
+
+  const failures = checks.filter((check) => check.status === CHECK.FAIL);
+  if (failures.length && env.NODE_ENV === 'production') {
+    throw new DatabaseSecurityError(
+      'database_startup_insecure',
+      `Refusing to start: ${failures.map((check) => `${check.label} (${check.detail})`).join('; ')}. Fix the permissions or the configuration, then start again.`,
+    );
+  }
+  return { ok: failures.length === 0, checks, failures };
 }

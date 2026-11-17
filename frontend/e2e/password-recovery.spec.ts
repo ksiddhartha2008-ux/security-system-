@@ -52,6 +52,25 @@ test.describe('password recovery', () => {
     await expect(page.getByRole('alert')).toContainText('This reset link has expired');
   });
 
+  test('an unknown token is reported as invalid, separately from an expired one', async ({ page }) => {
+    await page.route('**/api/auth/password/reset', (route) => route.fulfill({
+      status: 400,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: { code: 'password_reset_invalid', message: 'This reset link is not valid.' } }),
+    }));
+
+    await page.goto('/reset-password?token=unknown-token-value-0000000000');
+    await page.locator('#new-password').fill('Rebuilt#2026');
+    await page.locator('#confirm-password').fill('Rebuilt#2026');
+    await page.getByRole('button', { name: 'Set new password' }).click();
+    await expect(page.getByRole('alert')).toContainText('This reset link is not valid.');
+
+    // A link with no token at all never offers the form.
+    await page.goto('/reset-password');
+    await expect(page.getByText('This password reset link is not valid.')).toBeVisible();
+    await expect(page.locator('#new-password')).toHaveCount(0);
+  });
+
   test('a mismatched confirmation is rejected before the request leaves the browser', async ({ page }) => {
     let requests = 0;
     await page.route('**/api/auth/password/reset', (route) => { requests += 1; return route.fulfill({ status: 200, body: '{"data":{"reset":true}}', contentType: 'application/json' }); });

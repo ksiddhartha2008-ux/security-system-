@@ -178,19 +178,20 @@ not installed here), 0 fail.
 
 ## 10. Frontend test results
 
-`frontend/e2e/password-recovery.spec.ts` (5 tests): the sign in link opens the
+`frontend/e2e/password-recovery.spec.ts` (6 tests): the sign in link opens the
 form, client side validation runs before any request, the neutral confirmation
-appears, the reset page removes the token from the address bar and reports a
-rejected link, a mismatched confirmation and a short password never leave the
-browser, a successful reset confirms and links back to sign in, and both pages
-fit a 390 px viewport without horizontal overflow. The success state is also
-scanned with axe.
+appears, the reset page removes the token from the address bar and reports an
+expired link, an unknown token is reported as invalid and a link without a token
+never renders the form, a mismatched confirmation and a short password never
+leave the browser, a successful reset confirms and links back to sign in, and
+both pages fit a 390 px viewport without horizontal overflow. The success state
+is also scanned with axe.
 
 `frontend/e2e/a11y.spec.ts` gained one test that scans both recovery pages in
 both themes and forced one fix: inline links are underlined because colour alone
 failed `link-in-text-block`.
 
-Full suite: `npx playwright test` → 91 passed, including 47 accessibility scans.
+Full suite: `npx playwright test` → 92 passed, including 47 accessibility scans.
 
 ## 11. TypeScript and build results
 

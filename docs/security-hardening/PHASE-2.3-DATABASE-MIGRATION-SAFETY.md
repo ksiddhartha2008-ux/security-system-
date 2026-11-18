@@ -211,10 +211,30 @@ a real tenth migration to that database: counts, per-organization ownership, the
 audit row and `foreign_key_check` are all unchanged. No migration rewrites tenant
 columns, and the runner adds no cross-tenant queries.
 
-## 10. Deployment instructions
+## 10. Verification summary
+
+Run on 18 November 2026 against commit `bff53f8`:
+
+| Command | Result |
+| --- | --- |
+| `npm test` | 258 tests, 254 passed, 4 skipped, 0 failed |
+| `node --test tests/migration-safety.test.mjs` | 21 tests, 21 passed |
+| `node --test tests/migration-safety.test.mjs tests/backup.test.mjs tests/backup-encryption.test.mjs` | 45 tests, 45 passed |
+| `node --test tests/isolation.test.mjs` | 3 tests, 3 passed |
+| `node backend/scripts/restore-drill.mjs` | 15 of 15 checks passed |
+| `npm run typecheck` | clean |
+| `npm run build` | success |
+| `npm run scan:secrets` | clean |
+| `npm audit --omit=dev` (backend) | 0 vulnerabilities |
+| `npx playwright test` | 92 passed (frontend untouched by this phase) |
+
+The four skips are the pre-existing PostgreSQL and Redis cases plus two POSIX-only
+file-mode tests from Phase 2.2.
+
+## 11. Deployment instructions
 
 - `npm test` covers the runner; `node --test backend/tests/migration-safety.test.mjs`
-  runs the 16 migration cases alone.
+  runs the 21 migration cases alone.
 - Deploy the new build and restart. Pending migrations run before the port opens.
 - Set `BACKUP_DIR` (default `./backups`) and the backup keyring before upgrading a
   production database; otherwise the upgrade refuses to run.
@@ -223,7 +243,7 @@ columns, and the runner adds no cross-tenant queries.
 - To see what would run, `migrationStatus(db)` reports current, latest and pending
   versions; the startup log also prints each applied version.
 
-## 11. Remaining limitations
+## 12. Remaining limitations
 
 - The lock is file based. A second host mounting the same SQLite file over a network
   filesystem is not supported, which matches the application's single-host design.

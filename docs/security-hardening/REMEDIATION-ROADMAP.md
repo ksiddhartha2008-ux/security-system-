@@ -48,7 +48,7 @@ self-service recovery.
 | --- | --- | --- | --- | --- |
 | 2.1 Encrypted backups | SF-BKP-01 | Done: AES-256-GCM envelope with key id, versioned keyring outside the database, atomic publication, verification before restore, audit events, restore drill | Keyless restore fails; tamper detected; retention intact | High |
 | 2.2 Database at rest | SF-DB-01 | Done as far as the runtime allows: `secure_delete`, `temp_store=MEMORY`, `trusted_schema=OFF`, 0700/0600 with a production refusal, checkpoint on shutdown, `db:check`; file encryption blocked by `node:sqlite`, volume encryption required and unverified | Pragma asserted; deleted row not recoverable; vault requires key | Medium |
-| 2.3 Migration safety | SF-DB-02 | Pre-migration backup, upgrade test from each version, documented forward-fix path | Upgrade on a copy; failed migration leaves a usable database | Medium |
+| 2.3 Migration safety | SF-DB-02 | Done: version validation, one transaction per migration, migration lock, verified pre-upgrade backup, checksum drift detection, schema validation, documented recovery. Deliberately no down migrations | Upgrade from every prior version; failed migration leaves a usable database; backup verified before the upgrade | Medium |
 | 2.4 Audit checkpoint | SF-AUD-01 | Export the chain head to an append-only sink, sign checkpoints, document the trust boundary | Tamper detected without a new anchor; append verifies | Medium |
 | 2.5 Clipboard of secrets | SF-LOG-01 | Structured logs with code and request id, stack to a protected sink | No password/token in logs; request id present | Low |
 

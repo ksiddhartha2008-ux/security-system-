@@ -45,7 +45,16 @@ const here = dirname(fileURLToPath(import.meta.url));
 const app = express();
 const PORT = Number(process.env.PORT ?? 4000);
 
-migrate();
+try {
+  migrate();
+} catch (error) {
+  // A migration problem is a startup problem: name it, keep the database as it was,
+  // and refuse to serve traffic against a schema this build cannot trust.
+  console.error(`[db] ${error.code ?? 'migration_error'}: ${error.message}`);
+  if (error.fileName) console.error(`[db] failing migration: ${error.fileName}`);
+  console.error('[startup] Refusing to start because the database schema is not ready.');
+  process.exit(1);
+}
 const configCheck = checkProductionConfig();
 for (const warning of configCheck.warnings) console.warn(`[config] ${warning}`);
 if (configCheck.errors.length) {

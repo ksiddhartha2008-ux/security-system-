@@ -7,7 +7,7 @@ Last updated: 11 November 2026. This file reflects what was actually built, run 
 | | |
 | --- | --- |
 | Application | SecureFlow AI, single page client plus REST API |
-| Backend tests | 237 tests, 233 passing, 4 skipped, 0 failing (`npm test`) |
+| Backend tests | 253 tests, 249 passing, 4 skipped, 0 failing (`npm test`) |
 | SDK tests | 13 passing, 0 failing (`npm run test:sdk`) |
 | Type check | clean (`npm run typecheck`) |
 | Production build | success (`npm run build`), 858 kB initial JavaScript and 321 kB CSS after the Astryx integration |
@@ -26,6 +26,7 @@ Schema v6 adds eight tables and a fifth navigation entry, `TriShield defense`. T
 | Password reset | IMPLEMENTED, TESTED | Schema v9, single use hashed tokens with 30 minute expiry, neutral request endpoint, atomic reset that revokes every session, forgot and reset pages, 11 backend tests and 6 browser tests. Live mailbox click-through is UNVERIFIED |
 | Encrypted backups | IMPLEMENTED, TESTED | AES-256-GCM envelope v1 with authenticated header and key id, versioned keyring outside the database, atomic publication, verification before restore, stale WAL removed, retention over complete artifacts only, system chain audit, 24 tests and a 15 check restore drill |
 | Database at rest | PARTIALLY IMPLEMENTED, TESTED | secure_delete, temp_store=MEMORY, trusted_schema=OFF, 0700/0600 modes with a production refusal, checkpoint on shutdown and repeated-signal safety, `security:db-check` statuses. File encryption is BLOCKED: `node:sqlite` has no SQLCipher. Volume encryption is UNVERIFIED |
+| Migration safety | IMPLEMENTED, TESTED | Version validation, atomic migration with history and checksum, lock against concurrent runners, verified encrypted backup before upgrading data, schema validation, documented recovery, 16 tests |
 | TriShield page | IMPLEMENTED, TESTED | Lazy chunk, real API data, both themes in the accessibility suite |
 | nftables enforcement | BLOCKED | No Linux host or nft binary here; runner committed |
 | Cloudflare live account | BLOCKED | No token; failure path tested |

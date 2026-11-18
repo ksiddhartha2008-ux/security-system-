@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto';
 import {
   applyConnectionPragmas, checkpointAndClose, ensureDataDirectory, secureDatabaseFiles, validateStartupSecurity,
 } from './services/database/hardening.js';
+import { applyMigrations, createCliBackupRunner } from './services/database/migrations.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const rootDir = join(here, '..');
@@ -31,78 +32,29 @@ export function closeDatabase() {
   return result;
 }
 
-/** Apply SQL migrations once, tracked with PRAGMA user_version. */
+/**
+ * Apply pending migrations.
+ *
+ * The runner validates the file sequence, refuses a database from a newer build,
+ * detects an edited applied migration, holds a lock so two processes cannot migrate
+ * at once, takes a verified encrypted backup before upgrading a database that
+ * already holds data, and applies each migration in one transaction with its
+ * version bump and history row.
+ */
 export function migrate() {
-  let current = db.prepare('PRAGMA user_version').get().user_version ?? 0;
-  if (current < 1) {
-    const sql = readFileSync(join(here, 'migrations', '001_init.sql'), 'utf8');
-    db.exec(sql);
-    db.exec('PRAGMA user_version = 1');
-    current = 1;
-    console.log('[db] schema v1 applied');
+  const result = applyMigrations({
+    db,
+    dbPath,
+    env: process.env,
+    createBackup: createCliBackupRunner(),
+  });
+  for (const item of result.applied) {
+    console.log(`[db] schema v${item.version} applied (${item.name})`);
   }
-  if (current < 2) {
-    const sql = readFileSync(join(here, 'migrations', '002_mfa.sql'), 'utf8');
-    db.exec(sql);
-    db.exec('PRAGMA user_version = 2');
-    current = 2;
-    console.log('[db] schema v2 applied (TOTP MFA)');
+  if (result.applied.length === 0 && result.from > 0) {
+    console.log(`[db] schema v${result.from} is current`);
   }
-  if (current < 3) {
-    const sql = readFileSync(join(here, 'migrations', '003_security.sql'), 'utf8');
-    db.exec(sql);
-    db.exec('PRAGMA user_version = 3');
-    current = 3;
-    console.log('[db] schema v3 applied (CSRF, audit chain, evidence scanning, approvals)');
-  }
-  if (current < 4) {
-    const sql = readFileSync(join(here, 'migrations', '004_demo_data.sql'), 'utf8');
-    db.exec(sql);
-    db.exec('PRAGMA user_version = 4');
-    console.log('[db] schema v4 applied (data origin, demo batches, simulation mirroring)');
-  }
-  if (current < 5) {
-    const sql = readFileSync(join(here, 'migrations', '005_website_protection.sql'), 'utf8');
-    db.exec(sql);
-    db.exec('PRAGMA user_version = 5');
-    console.log('[db] schema v5 applied (website protection, scoped API keys, notifications)');
-  }
-  if (current < 6) {
-    const sql = readFileSync(join(here, 'migrations', '006_trishield.sql'), 'utf8');
-    db.exec(sql);
-    db.exec('PRAGMA user_version = 6');
-    current = 6;
-    console.log('[db] schema v6 applied (TriShield infrastructure, firewall actions, IP vault)');
-  }
-  if (current < 7) {
-    const sql = readFileSync(join(here, 'migrations', '007_trishield_health.sql'), 'utf8');
-    db.exec(sql);
-    db.exec('PRAGMA user_version = 7');
-    current = 7;
-    console.log('[db] schema v7 applied (TriShield integration health history)');
-  }
-  if (current < 8) {
-    const sql = readFileSync(join(here, 'migrations', '008_email_verification.sql'), 'utf8');
-    db.exec(sql);
-    db.exec('PRAGMA user_version = 8');
-    current = 8;
-    console.log('[db] schema v8 applied (email ownership verification)');
-  }
-  if (current < 9) {
-    // Password reset tokens. Wrapped in a transaction so a failing statement
-    // cannot leave a half created table or a bumped version behind.
-    const sql = readFileSync(join(here, 'migrations', '009_password_reset.sql'), 'utf8');
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      db.exec(sql);
-      db.exec('PRAGMA user_version = 9');
-      db.exec('COMMIT');
-    } catch (error) {
-      db.exec('ROLLBACK');
-      throw error;
-    }
-    console.log('[db] schema v9 applied (password reset tokens)');
-  }
+  return result;
 }
 
 export const all = (sql, ...params) => db.prepare(sql).all(...params);

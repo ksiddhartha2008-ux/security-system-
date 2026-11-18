@@ -129,7 +129,7 @@ If the proxy does not forward `Host`, the origin check will reject writes. Keep 
 
 **Backups.** Use the bundled tool, not a file copy: `npm run backup -- --source data/secureflow.db --out-dir backups --label nightly --keep 7`. It checkpoints WAL, snapshots with `VACUUM INTO`, encrypts with AES-256-GCM, verifies the artifact and prunes. `BACKUP_ENCRYPTION_KEY` (32 random bytes, base64) or `BACKUP_KEY_FILE` is required; without it the command refuses to run. Copy `evidence/` separately: the database holds the hashes, not the files. Full procedure and key rotation: `docs/security-hardening/BACKUP-RESTORE-DRILL.md`.
 
-**Upgrades.** Replace the application files, run the build, restart. Migrations are versioned with `PRAGMA user_version`; schema v1 applies once on an empty database. Future migrations must be additive and idempotent.
+**Upgrades.** Replace the application files, run the build, restart. Migrations run before the port opens: files must be `NNN_name.sql` with no gaps, each one applies in a single transaction with its `schema_migrations` row and `user_version` bump, and an upgrade of a database that already holds data first writes and verifies an encrypted backup (so `BACKUP_DIR` and the backup keyring must be configured). A failure names the migration and leaves the previous schema in place; recovery is to restore that backup. See `docs/security-hardening/PHASE-2.3-DATABASE-MIGRATION-SAFETY.md`.
 
 **Logs.** The server logs startup, migration application, error stack traces and simulation recovery. It does not log request bodies or secrets.
 

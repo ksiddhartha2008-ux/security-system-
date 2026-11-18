@@ -1,0 +1,414 @@
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import {
+  closeSync, existsSync, openSync, readFileSync, readdirSync, rmSync, writeSync,
+} from 'node:fs';
+import { hostname } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/**
+ * Migration runner.
+ *
+ * The schema pointer stays PRAGMA user_version, because it is atomic with the
+ * migration transaction and every previous version already used it. A
+ * schema_migrations table records history and the checksum of each file, so an
+ * applied migration that is later edited is detected instead of silently ignored.
+ *
+ * Each migration runs inside BEGIN IMMEDIATE together with its user_version bump and
+ * its history row: a failure rolls the schema, the version and the history back
+ * together. A lock file stops two processes migrating at once, and an upgrade of a
+ * database that already holds data takes a verified encrypted backup first.
+ */
+
+const here = dirname(fileURLToPath(import.meta.url));
+export const DEFAULT_MIGRATIONS_DIR = join(here, '..', '..', 'migrations');
+export const LOCK_NAME = 'migrate.lock';
+export const LOCK_STALE_MS = 30 * 60 * 1000;
+
+export const REQUIRED_TABLES = Object.freeze([
+  'organizations', 'users', 'sessions', 'audit_logs', 'assets', 'security_events',
+  'incidents', 'detections', 'investigations', 'forensic_evidence', 'workflow_executions',
+  'schema_migrations',
+]);
+
+export class MigrationError extends Error {
+  constructor(code, message, details = {}) {
+    super(message);
+    this.name = 'MigrationError';
+    this.code = code;
+    Object.assign(this, details);
+  }
+}
+
+const checksumOf = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
+
+/** Discover migration files and prove the sequence is unambiguous. */
+export function discoverMigrations({ dir = DEFAULT_MIGRATIONS_DIR } = {}) {
+  if (!existsSync(dir)) throw new MigrationError('migration_directory_missing', `Migration directory not found: ${dir}`);
+  const found = [];
+  for (const fileName of readdirSync(dir).sort()) {
+    if (!fileName.endsWith('.sql')) continue;
+    const match = /^(\d{3})_([a-z0-9_]+)\.sql$/.exec(fileName);
+    if (!match) {
+      throw new MigrationError('migration_name_invalid', `Migration file name is not NNN_name.sql: ${fileName}`, { fileName });
+    }
+    found.push({ version: Number(match[1]), name: match[2], fileName, path: join(dir, fileName) });
+  }
+  if (found.length === 0) throw new MigrationError('migration_directory_empty', 'No migration files were found.');
+
+  found.sort((a, b) => a.version - b.version);
+  for (let index = 0; index < found.length; index += 1) {
+    const expected = index + 1;
+    if (found[index].version !== expected) {
+      const duplicate = found.some((item, other) => other !== index && item.version === found[index].version);
+      const code = duplicate ? 'migration_duplicate_version' : 'migration_sequence_gap';
+      throw new MigrationError(
+        code,
+        code === 'migration_duplicate_version'
+          ? `Two migrations share version ${found[index].version}.`
+          : `Migration versions must run 1..N without gaps; expected ${expected}, found ${found[index].version}.`,
+        { version: found[index].version, expected },
+      );
+    }
+  }
+  return found.map((migration) => ({ ...migration, checksum: checksumOf(migration.path) }));
+}
+
+export const readUserVersion = (db) => Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+
+/** Decide what is pending, refusing a database from a newer build. */
+export function planMigrations(migrations, current) {
+  const latest = migrations[migrations.length - 1].version;
+  if (current > latest) {
+    throw new MigrationError(
+      'schema_version_unknown',
+      `The database is at schema version ${current} but this build knows only up to ${latest}. Refusing to run against a newer schema; deploy the matching application version.`,
+      { current, latest },
+    );
+  }
+  return migrations.filter((migration) => migration.version > current);
+}
+
+/* --------------------------------- locking -------------------------------- */
+
+function lockPath(dbPath) {
+  return join(dirname(dbPath), LOCK_NAME);
+}
+
+function processAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM means the process exists but belongs to another account.
+    return error.code === 'EPERM';
+  }
+}
+
+/**
+ * Acquire the migration lock. A lock is stale only when it is old AND its process
+ * is gone on this host; a live process is never overridden.
+ */
+export function acquireMigrationLock(dbPath, { now = Date.now(), pid = process.pid, log = console } = {}) {
+  const path = lockPath(dbPath);
+  const payload = JSON.stringify({ pid, host: hostname(), at: new Date(now).toISOString() });
+
+  const create = () => {
+    const fd = openSync(path, 'wx', 0o600);
+    try { writeSync(fd, payload); } finally { closeSync(fd); }
+  };
+
+  try {
+    create();
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    let holder = null;
+    try { holder = JSON.parse(readFileSync(path, 'utf8')); } catch { holder = null; }
+    const age = now - Date.parse(holder?.at ?? 0);
+    const sameHost = holder?.host === hostname();
+    // A live process on this host always wins, whatever the age.
+    if (sameHost && processAlive(Number(holder?.pid))) {
+      throw new MigrationError(
+        'migration_in_progress',
+        `Another process (pid ${holder.pid}) is migrating this database. Wait for it to finish, or remove ${path} if you are certain it crashed.`,
+        { lockPath: path, holder },
+      );
+    }
+    // An unreadable lock or one from another host cannot be checked by pid, so it is
+    // only reclaimed after the stale window.
+    if ((!holder || !sameHost) && Number.isFinite(age) && age < LOCK_STALE_MS) {
+      throw new MigrationError(
+        'migration_in_progress',
+        `A migration lock is held by ${holder?.pid ?? 'an unknown process'}. If that process is not running, remove ${path}.`,
+        { lockPath: path, holder },
+      );
+    }
+    log.warn?.(`[db] removing a stale migration lock left at ${path}`);
+    rmSync(path, { force: true });
+    create();
+  }
+
+  return () => rmSync(path, { force: true });
+}
+
+/* ---------------------------- schema validation --------------------------- */
+
+export function validateSchema(db, expectedVersion, { deep = true, requiredTables = REQUIRED_TABLES } = {}) {
+  const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((row) => row.name));
+  const missing = requiredTables.filter((name) => !tables.has(name));
+  if (missing.length) {
+    throw new MigrationError('schema_invalid', `The database is missing required tables: ${missing.join(', ')}.`, { missing });
+  }
+  const version = readUserVersion(db);
+  if (expectedVersion !== undefined && version !== expectedVersion) {
+    throw new MigrationError('schema_version_mismatch', `Expected schema version ${expectedVersion}, found ${version}.`, { expectedVersion, version });
+  }
+  if (!deep) return { version, tables: tables.size };
+
+  const quick = Object.values(db.prepare('PRAGMA quick_check').get() ?? {})[0];
+  if (quick !== 'ok') throw new MigrationError('schema_integrity_failed', `quick_check returned ${quick}.`, { detail: quick });
+
+  const foreignKeyProblems = db.prepare('PRAGMA foreign_key_check').all();
+  if (foreignKeyProblems.length) {
+    throw new MigrationError(
+      'schema_foreign_key_violation',
+      `foreign_key_check found ${foreignKeyProblems.length} orphaned row(s).`,
+      { sample: foreignKeyProblems.slice(0, 5) },
+    );
+  }
+  return { version, tables: tables.size, integrity: quick };
+}
+
+/* --------------------------------- history -------------------------------- */
+
+const HISTORY_TABLE = `CREATE TABLE IF NOT EXISTS schema_migrations (
+  version     INTEGER PRIMARY KEY,
+  name        TEXT NOT NULL,
+  checksum    TEXT NOT NULL,
+  applied_at  TEXT NOT NULL,
+  duration_ms INTEGER NOT NULL
+)`;
+
+function historyRows(db) {
+  const exists = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'").get();
+  if (!exists) return [];
+  return db.prepare('SELECT version, name, checksum FROM schema_migrations ORDER BY version').all();
+}
+
+/**
+ * Compare the recorded history with the files. Two cases are legal:
+ *  - no history but user_version > 0: a database migrated before this runner, adopt
+ *    it by recording the known files;
+ *  - history matching the files exactly.
+ * Anything else is drift and stops the startup.
+ */
+export function reconcileHistory(db, migrations, current, { log = console } = {}) {
+  const rows = historyRows(db);
+  if (current === 0 && rows.length === 0) return { adopted: 0 };
+
+  if (rows.length === 0) {
+    const table = migrations.filter((migration) => migration.version <= current);
+    const recordedVersions = new Set(table.map((migration) => migration.version));
+    for (let version = 1; version <= current; version += 1) {
+      if (!recordedVersions.has(version)) {
+        throw new MigrationError('migration_file_missing', `Migration ${version} was applied but its file is missing, so the history cannot be adopted.`, { version });
+      }
+    }
+    db.exec(HISTORY_TABLE);
+    const insert = db.prepare('INSERT INTO schema_migrations (version, name, checksum, applied_at, duration_ms) VALUES (?, ?, ?, ?, 0)');
+    const stamp = new Date().toISOString();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const migration of table) insert.run(migration.version, migration.name, migration.checksum, stamp);
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+    log.log?.(`[db] adopted migration history for versions 1..${current}`);
+    return { adopted: table.length };
+  }
+
+  if (rows.length !== current) {
+    throw new MigrationError(
+      'migration_history_mismatch',
+      `The schema is at version ${current} but ${rows.length} migration(s) are recorded. Refusing to guess.`,
+      { current, recorded: rows.length },
+    );
+  }
+  for (const row of rows) {
+    const migration = migrations.find((item) => item.version === row.version);
+    if (!migration) {
+      throw new MigrationError('migration_file_missing', `Migration ${row.version} (${row.name}) is recorded but its file is missing.`, { version: row.version });
+    }
+    if (migration.checksum !== row.checksum) {
+      throw new MigrationError(
+        'migration_checksum_mismatch',
+        `Migration ${row.version} (${migration.fileName}) changed after it was applied. Applied migrations are immutable; add a new migration instead.`,
+        { version: row.version, fileName: migration.fileName },
+      );
+    }
+  }
+  return { adopted: 0 };
+}
+
+/* ------------------------------- backups ---------------------------------- */
+
+/**
+ * Default pre-migration backup: run the Phase 2.1 CLI as a child process so the
+ * migration path stays synchronous and a failure is unambiguous. It requires the
+ * configured keyring; a missing or invalid key aborts the upgrade rather than
+ * writing an unencrypted copy.
+ */
+export function createCliBackupRunner() {
+  return ({ dbPath, label, env }) => {
+    const outDir = env.BACKUP_DIR || join(process.cwd(), 'backups');
+    const args = [join(here, '..', '..', '..', 'scripts', 'backup.mjs'), '--source', dbPath, '--out-dir', outDir, '--label', label, '--keep', String(env.BACKUP_KEEP ?? 7)];
+    const result = spawnSync(process.execPath, args, { encoding: 'utf8', env: { ...process.env, ...env }, timeout: 120_000 });
+    if (result.status !== 0) {
+      const line = String(result.stderr ?? '').trim().split(/\r?\n/).filter(Boolean).pop() ?? 'backup command failed';
+      throw new MigrationError('migration_backup_failed', `The pre-migration backup failed: ${line.slice(0, 200)}`, { status: result.status });
+    }
+    let parsed = null;
+    try { parsed = JSON.parse(result.stdout.slice(result.stdout.indexOf('{'))); } catch { parsed = null; }
+    if (!parsed?.path || !parsed?.sha256) {
+      throw new MigrationError('migration_backup_failed', 'The backup command did not report a verified artifact.');
+    }
+    // Verify the artifact independently before trusting it.
+    const verify = spawnSync(process.execPath, [join(here, '..', '..', '..', 'scripts', 'backup.mjs'), '--verify', '--backup', parsed.path], { encoding: 'utf8', env: { ...process.env, ...env }, timeout: 120_000 });
+    if (verify.status !== 0 || !/"ok":\s*true/.test(verify.stdout)) {
+      throw new MigrationError('migration_backup_unverified', 'The pre-migration backup did not pass verification.');
+    }
+    return { path: parsed.path, sha256: parsed.sha256, keyId: parsed.keyId ?? null };
+  };
+}
+
+/* --------------------------------- runner --------------------------------- */
+
+/**
+ * Apply every pending migration. Synchronous on purpose: the application calls it
+ * before it starts accepting traffic, and no partial state can escape a throw.
+ */
+export function applyMigrations({
+  db,
+  dbPath,
+  dir = DEFAULT_MIGRATIONS_DIR,
+  env = process.env,
+  log = console,
+  createBackup = createCliBackupRunner(),
+  requiredTables = REQUIRED_TABLES,
+  now = () => new Date(),
+} = {}) {
+  const migrations = discoverMigrations({ dir });
+  const current = readUserVersion(db);
+  const latest = migrations[migrations.length - 1].version;
+  let adopted = 0;
+  if (current > 0) {
+    if (historyRows(db).length > 0) {
+      // Recorded history wins: a file that disappeared after being applied is
+      // reported as missing, and its version may legitimately exceed the files this
+      // build ships with.
+      adopted = reconcileHistory(db, migrations, current, { log }).adopted;
+      if (current > latest) {
+        const recordedNewer = historyRows(db).find((row) => row.version > latest);
+        throw new MigrationError(
+          'migration_file_missing',
+          `Migration ${recordedNewer?.version ?? current} is recorded as applied but its file is missing from this build.`,
+          { version: recordedNewer?.version ?? current },
+        );
+      }
+    } else {
+      // No history: a database from a newer build cannot be adopted, and a legacy
+      // database at or below this build's latest version can.
+      if (current > latest) {
+        throw new MigrationError(
+          'schema_version_unknown',
+          `The database is at schema version ${current} but this build knows only up to ${latest}. Refusing to run against a newer schema; deploy the matching application version.`,
+          { current, latest },
+        );
+      }
+      adopted = reconcileHistory(db, migrations, current, { log }).adopted;
+    }
+  }
+  const pending = planMigrations(migrations, current);
+
+  if (pending.length === 0) {
+    reconcileHistory(db, migrations, current, { log });
+    validateSchema(db, current, { deep: false, requiredTables });
+    return { applied: [], from: current, to: current, backup: null, adopted };
+  }
+
+  const release = acquireMigrationLock(dbPath, { log });
+  try {
+    // Re-read under the lock: another process may have finished while we waited.
+    const lockedCurrent = readUserVersion(db);
+    const lockedPending = planMigrations(migrations, lockedCurrent);
+    if (lockedPending.length === 0) {
+      adopted += reconcileHistory(db, migrations, lockedCurrent, { log }).adopted;
+      validateSchema(db, lockedCurrent, { deep: false, requiredTables });
+      return { applied: [], from: lockedCurrent, to: lockedCurrent, backup: null, adopted };
+    }
+
+    let backup = null;
+    const skipBackup = String(env.SF_MIGRATION_BACKUP ?? '').toLowerCase() === 'off' && env.NODE_ENV !== 'production';
+    if (lockedCurrent > 0) {
+      if (skipBackup) {
+        log.warn?.('[db] SF_MIGRATION_BACKUP=off: upgrading without a pre-migration backup. Refused in production.');
+      } else {
+        backup = createBackup({ dbPath, label: 'pre-migration', env });
+        log.log?.(`[db] pre-migration backup verified: ${backup.path}`);
+      }
+    }
+
+    adopted += reconcileHistory(db, migrations, lockedCurrent, { log }).adopted;
+    db.exec(HISTORY_TABLE);
+    const record = db.prepare('INSERT INTO schema_migrations (version, name, checksum, applied_at, duration_ms) VALUES (?, ?, ?, ?, ?)');
+    const applied = [];
+    for (const migration of lockedPending) {
+      const started = Date.now();
+      const sql = readFileSync(migration.path, 'utf8');
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.exec(sql);
+        record.run(migration.version, migration.name, migration.checksum, now().toISOString(), Date.now() - started);
+        db.exec(`PRAGMA user_version = ${migration.version}`);
+        db.exec('COMMIT');
+      } catch (error) {
+        try { db.exec('ROLLBACK'); } catch { /* the transaction may already be gone */ }
+        throw new MigrationError(
+          'migration_failed',
+          `Migration ${migration.version} (${migration.fileName}) failed and was rolled back: ${String(error.message ?? error).slice(0, 200)}. The database stays at version ${readUserVersion(db)}.`,
+          { version: migration.version, fileName: migration.fileName, cause: String(error.message ?? error).slice(0, 300) },
+        );
+      }
+      applied.push({ version: migration.version, name: migration.name, durationMs: Date.now() - started });
+    }
+
+    const validation = validateSchema(db, lockedPending[lockedPending.length - 1].version, { deep: true, requiredTables });
+    return {
+      applied,
+      from: lockedCurrent,
+      to: validation.version,
+      backup,
+      adopted,
+      tables: validation.tables,
+      integrity: validation.integrity,
+    };
+  } finally {
+    release();
+  }
+}
+
+/** Small helper for tests and scripts that only need the pending plan. */
+export function migrationStatus(db, { dir = DEFAULT_MIGRATIONS_DIR } = {}) {
+  const migrations = discoverMigrations({ dir });
+  const current = readUserVersion(db);
+  return {
+    current,
+    latest: migrations[migrations.length - 1].version,
+    pending: planMigrations(migrations, current).map((migration) => migration.version),
+  };
+}
+

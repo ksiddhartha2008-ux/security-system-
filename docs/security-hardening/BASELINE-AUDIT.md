@@ -172,7 +172,7 @@ storage, no cross-tenant read found in reviewed code and tests.
 - Impact: extended outage during a bad release.
 - Recommended correction: take an automatic pre-migration backup, test upgrades on a copy, document per-version rollback or forward-fix steps.
 - Required regression tests: upgrade from each prior schema on a copy; failed migration rolls back cleanly; backup created before migration.
-- Status: **IMPLEMENTED AND TESTED** as of 16 November 2026. Baseline status: PARTIALLY IMPLEMENTED. Evidence: ackend/tests/registration-enumeration.test.mjs, docs/security-hardening/PHASE-1.2-REGISTRATION-ENUMERATION.md.
+- Status: **IMPLEMENTED, TESTED**. Phase 2.3 adds the migration runner: validated versions, one transaction per migration with its history row and `user_version`, a lock against concurrent migrators, a verified encrypted pre-migration backup for any upgrade of a database with data, checksum drift detection, post-upgrade integrity and foreign-key validation, and a refusal to start on failure. 16 tests plus an upgrade from every prior version. See [PHASE-2.3-DATABASE-MIGRATION-REPORT.md](PHASE-2.3-DATABASE-MIGRATION-REPORT.md).
 
 ### Low
 

@@ -5,7 +5,7 @@ import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
-  DEFAULT_MIGRATIONS_DIR, MigrationError, applyMigrations, discoverMigrations,
+  DEFAULT_MIGRATIONS_DIR, MigrationError, applyMigrations, createCliBackupRunner, discoverMigrations,
   migrationStatus, planMigrations, readUserVersion, validateSchema,
 } from '../src/services/database/migrations.js';
 import { applyConnectionPragmas } from '../src/services/database/hardening.js';
@@ -63,7 +63,7 @@ function run(db, path, dir, extra = {}) {
 }
 
 /** Minimal migration sets used by the edge-case tests: no application schema to check. */
-const loose = (db, path, dir, extra = {}) => run(db, path, dir, { requiredTables: [], ...extra });
+const loose = (db, path, dir, extra = {}) => run(db, path, dir, { requiredTables: [], requiredColumns: {}, requiredIndexes: [], requiredTriggers: [], ...extra });
 
 test('a fresh database applies every migration and records its history', () => {
   const dir = scratch();
@@ -431,4 +431,113 @@ test('planMigrations refuses to invent an order', () => {
   assert.deepEqual(planMigrations(migrations, 9), []);
   assert.throws(() => planMigrations(migrations, 10), (error) => error.code === 'schema_version_unknown');
   assert.equal(readFileSync(join(DEFAULT_MIGRATIONS_DIR, '001_init.sql'), 'utf8').includes('CREATE TABLE IF NOT EXISTS users'), true);
+});
+
+test('legacy adoption records provenance and a baseline timestamp', () => {
+  const dir = scratch();
+  try {
+    const migrations = writeMigrations(join(dir, 'm'), {
+      '001_one.sql': 'CREATE TABLE a (id INTEGER);',
+      '002_two.sql': 'CREATE TABLE b (id INTEGER);',
+    });
+    const path = join(dir, 'provenance.db');
+    const db = openDb(path);
+    db.exec('CREATE TABLE a (id INTEGER); CREATE TABLE b (id INTEGER); PRAGMA user_version = 2');
+    const result = loose(db, path, migrations);
+    assert.equal(result.adopted, 2);
+    const rows = db.prepare('SELECT version, origin, applied_at, duration_ms FROM schema_migrations ORDER BY version').all();
+    assert.deepEqual(rows.map((row) => row.origin), ['adopted-legacy', 'adopted-legacy']);
+    assert.equal(rows.every((row) => Number.isNaN(Date.parse(row.applied_at)) === false), true, 'the adoption time is recorded');
+    assert.equal(rows.every((row) => row.duration_ms === 0), true);
+
+    // A migration applied after adoption is marked as applied, not adopted.
+    writeFileSync(join(migrations, '003_three.sql'), 'CREATE TABLE c (id INTEGER);', 'utf8');
+    loose(db, path, migrations);
+    assert.equal(db.prepare("SELECT origin FROM schema_migrations WHERE version = 3").get().origin, 'applied');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test('the destructive session cleanup in migration 003 behaves as documented', () => {
+  const dir = scratch();
+  try {
+    const migrations = join(dir, 'm');
+    mkdirSync(migrations, { recursive: true });
+    const names = readdirSync(DEFAULT_MIGRATIONS_DIR).filter((name) => name.endsWith('.sql')).sort();
+    for (const name of names.slice(0, 2)) copyFileSync(join(DEFAULT_MIGRATIONS_DIR, name), join(migrations, name));
+    const path = join(dir, 'sessions.db');
+    const db = openDb(path);
+    loose(db, path, migrations);
+    const stamp = new Date().toISOString();
+    db.prepare("INSERT INTO organizations (id, name, slug, plan, settings, created_at, updated_at) VALUES ('org_s', 'Sessions', 'sessions', 'team', '{}', ?, ?)").run(stamp, stamp);
+    db.prepare("INSERT INTO users (id, org_id, email, name, password_hash, role, status, created_at, updated_at) VALUES ('usr_s', 'org_s', 's@example.test', 'S', 'scrypt$x$y', 'admin', 'active', ?, ?)").run(stamp, stamp);
+    db.prepare("INSERT INTO sessions (id, user_id, org_id, expires_at, ip, user_agent, created_at) VALUES ('sess_old', 'usr_s', 'org_s', ?, NULL, NULL, ?)")
+      .run(new Date(Date.now() + 86_400_000).toISOString(), stamp);
+    assert.equal(db.prepare('SELECT COUNT(*) AS c FROM sessions').get().c, 1);
+
+    // The full upgrade includes migration 003, which invalidates sessions.
+    for (const name of names) copyFileSync(join(DEFAULT_MIGRATIONS_DIR, name), join(migrations, name));
+    const result = loose(db, path, migrations);
+    assert.equal(result.to, 9);
+    assert.equal(db.prepare('SELECT COUNT(*) AS c FROM sessions').get().c, 0, 'migration 003 clears sessions');
+    assert.equal(db.prepare('SELECT COUNT(*) AS c FROM users').get().c, 1, 'users are untouched');
+    assert.equal(db.prepare('SELECT COUNT(*) AS c FROM organizations').get().c, 1);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test('history that disagrees with the recorded version is refused', () => {
+  const dir = scratch();
+  try {
+    const migrations = writeMigrations(join(dir, 'm'), {
+      '001_one.sql': 'CREATE TABLE a (id INTEGER);',
+      '002_two.sql': 'CREATE TABLE b (id INTEGER);',
+    });
+    const path = join(dir, 'history.db');
+    const db = openDb(path);
+    loose(db, path, migrations);
+    db.prepare('DELETE FROM schema_migrations WHERE version = 1').run();
+    assert.throws(() => loose(db, path, migrations), (error) => error.code === 'migration_history_mismatch');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test('a missing required index fails validation and blocks startup', () => {
+  const dir = scratch();
+  try {
+    const path = join(dir, 'index.db');
+    const db = openDb(path);
+    run(db, path, DEFAULT_MIGRATIONS_DIR);
+    db.exec('DROP INDEX idx_users_org');
+    assert.throws(
+      () => run(db, path, DEFAULT_MIGRATIONS_DIR),
+      (error) => error.code === 'schema_invalid' && error.stage === 'indexes',
+    );
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test('a fresh database takes no backup, and the real backup runner fails closed without a key', () => {
+  const dir = scratch();
+  try {
+    const migrations = writeMigrations(join(dir, 'm'), { '001_one.sql': 'CREATE TABLE a (id INTEGER);' });
+    const path = join(dir, 'fresh.db');
+    const db = openDb(path);
+    const calls = [];
+    loose(db, path, migrations, { createBackup: fakeBackup(calls) });
+    assert.equal(calls.length, 0, 'a fresh database has nothing to lose');
+
+    // The real runner invokes the Phase 2.1 CLI. With no key configured it must fail
+    // rather than write an unencrypted snapshot.
+    assert.throws(
+      () => createCliBackupRunner()({ dbPath: path, label: 'pre-migration', env: { NODE_ENV: 'test', BACKUP_DIR: join(dir, 'backups') } }),
+      (error) => error.code === 'migration_backup_failed' || error.code === 'migration_backup_unverified',
+    );
+  } finally {
+    cleanup(dir);
+  }
 });

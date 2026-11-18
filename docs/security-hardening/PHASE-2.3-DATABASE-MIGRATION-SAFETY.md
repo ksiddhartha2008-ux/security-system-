@@ -35,9 +35,15 @@ ran, when, and did the file change since" is a query.
   which case it reports the missing version instead.
 - An applied migration whose file changed is rejected by checksum, so environments
   cannot drift silently. Applied migrations are immutable; changes go in a new file.
-- A database migrated before this runner is adopted once: history rows are written
-  from the files, with checksums, and the adoption is logged. If any version up to
-  the current one has no file, adoption refuses.
+- A database migrated before this runner is adopted once, with provenance: rows
+  written by adoption carry `origin = 'adopted-legacy'`, `applied_at` set to the
+  adoption time and `duration_ms = 0`; rows written by a real migration carry
+  `origin = 'applied'`. A checksum computed at adoption time is a forward reference,
+  not proof of what the file contained historically, and the schema says so. If any
+  version up to the current one has no file, adoption refuses.
+- An existing history table created before provenance existed is upgraded in place:
+  its rows are, by definition, adopted rows, so the added column defaults to
+  `adopted-legacy`.
 
 ## 3. Transaction behaviour
 
@@ -65,6 +71,25 @@ together, then reports the version and file name. Runtime probes on
 No migration needs a non-transactional operation: there is no `VACUUM`, no
 `ATTACH`, no `PRAGMA` that requires being outside a transaction. That is checked
 and documented rather than assumed.
+
+## 3a. Legacy baseline adoption
+
+A version 9 database created before this phase has no `schema_migrations` table and
+must not re-run migrations 1 to 9. On the first start with the new build:
+
+1. `user_version` is read, and the migration files for 1..current are located.
+2. If any of those files is missing, adoption refuses with `migration_file_missing`;
+   nothing is written.
+3. Otherwise the history table is created (or upgraded to include `origin`), and one
+   row per version is inserted inside a transaction with the current file checksum,
+   `origin = 'adopted-legacy'`, the adoption timestamp and zero duration.
+4. The adoption is logged once, and the next start finds the history consistent and
+   does nothing.
+
+From that point the checksums are the reference: editing an applied file is caught
+even for versions that were adopted. This was exercised on the development database
+(version 9, 51 tables): nine rows adopted, a second start reported "schema v9 is
+current" and wrote nothing.
 
 ## 4. Locking
 
@@ -94,8 +119,18 @@ process:
 4. only then run the migration.
 
 A missing keyring, a failed backup or a failed verification aborts the upgrade and
-leaves the schema untouched. `SF_MIGRATION_BACKUP=off` skips the backup for local
-development only; the runner ignores it when `NODE_ENV=production`.
+leaves the schema untouched.
+
+The runner calls the CLI rather than the service module directly because the
+migration path is synchronous (it runs before `listen`), and the CLI is the public
+interface of the same Phase 2.1 implementation: it performs the snapshot, the
+encryption and its own verification, and returns a path and digest. The runner then
+verifies the artifact a second time through the CLI before proceeding, which is the
+"do not merely check that a filename exists" requirement.
+
+`SF_MIGRATION_BACKUP=off` skips the backup for local development only, logs a
+warning, and is ignored when `NODE_ENV=production`. It is documented in
+`.env.example`.
 
 A fresh database (`user_version = 0`) has nothing to lose and takes no backup.
 
@@ -148,17 +183,26 @@ when the failure is discovered after the fact.
 
 ## 8. Schema validation
 
-After applying migrations the runner checks:
+After applying migrations the runner checks, in this order:
 
 - every required table exists (`organizations`, `users`, `sessions`, `audit_logs`,
   `assets`, `security_events`, `incidents`, `detections`, `investigations`,
   `forensic_evidence`, `workflow_executions`, `schema_migrations`);
-- `PRAGMA quick_check` returns `ok`;
-- `PRAGMA foreign_key_check` returns no rows;
-- `user_version` equals the newest applied version.
+- critical columns exist: `users.password_hash`, `users.mfa_secret`,
+  `users.email_verified`, `sessions.csrf_hash`, `audit_logs.prev_hash`,
+  `audit_logs.hash`, `schema_migrations.origin`, and the other columns listed in
+  `REQUIRED_COLUMNS`;
+- required indexes exist: `idx_users_org`, `idx_audit_org`, `idx_audit_org_created`,
+  `idx_incidents_org`;
+- required triggers exist: this schema defines none, so `REQUIRED_TRIGGERS` is an
+  explicit empty list. A future trigger is added there on purpose;
+- foreign keys are enabled on the connection (`PRAGMA foreign_keys = 1`);
+- `user_version` equals the newest applied version;
+- with `deep` (after an upgrade, or when asked): `PRAGMA quick_check` returns `ok`
+  and `PRAGMA foreign_key_check` returns no rows.
 
-On a startup with nothing pending it repeats the cheap subset (tables and version),
-so a normal restart does not scan the whole file.
+The structural checks are cheap and run on every start; the integrity scans run after
+an upgrade and in the tests, so a normal restart does not read the whole file.
 
 ## 9. Data integrity and tenant isolation
 
@@ -197,3 +241,6 @@ columns, and the runner adds no cross-tenant queries.
   this application and are not covered.
 - SQLite cannot encrypt its pages (Phase 2.2), so the pre-migration snapshot is
   plaintext for the duration of its encryption, as documented there.
+- Migration 003 deletes every session, by design, so all users sign in again after
+  that upgrade. It runs only for a database below version 3, and only after the
+  verified backup; the behaviour is covered by an isolated test.

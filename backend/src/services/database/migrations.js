@@ -26,6 +26,26 @@ export const DEFAULT_MIGRATIONS_DIR = join(here, '..', '..', 'migrations');
 export const LOCK_NAME = 'migrate.lock';
 export const LOCK_STALE_MS = 30 * 60 * 1000;
 
+export const REQUIRED_COLUMNS = Object.freeze({
+  users: ['id', 'org_id', 'email', 'password_hash', 'role', 'status', 'mfa_secret', 'email_verified'],
+  sessions: ['id', 'user_id', 'org_id', 'expires_at', 'csrf_hash'],
+  audit_logs: ['id', 'org_id', 'action', 'prev_hash', 'hash', 'result'],
+  organizations: ['id', 'name', 'slug', 'settings'],
+  incidents: ['id', 'org_id', 'ref', 'title', 'severity', 'status'],
+  schema_migrations: ['version', 'name', 'checksum', 'applied_at', 'duration_ms', 'origin'],
+});
+
+export const REQUIRED_INDEXES = Object.freeze([
+  'idx_users_org',
+  'idx_audit_org',
+  'idx_audit_org_created',
+  'idx_incidents_org',
+]);
+
+// No trigger exists in migrations 001..009. Keeping the list explicit means a future
+// trigger is a deliberate addition, not an accident.
+export const REQUIRED_TRIGGERS = Object.freeze([]);
+
 export const REQUIRED_TABLES = Object.freeze([
   'organizations', 'users', 'sessions', 'audit_logs', 'assets', 'security_events',
   'incidents', 'detections', 'investigations', 'forensic_evidence', 'workflow_executions',
@@ -155,17 +175,51 @@ export function acquireMigrationLock(dbPath, { now = Date.now(), pid = process.p
 
 /* ---------------------------- schema validation --------------------------- */
 
-export function validateSchema(db, expectedVersion, { deep = true, requiredTables = REQUIRED_TABLES } = {}) {
-  const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((row) => row.name));
+export function validateSchema(db, expectedVersion, {
+  deep = true,
+  requiredTables = REQUIRED_TABLES,
+  requiredColumns = REQUIRED_COLUMNS,
+  requiredIndexes = REQUIRED_INDEXES,
+  requiredTriggers = REQUIRED_TRIGGERS,
+} = {}) {
+  const objects = db.prepare("SELECT type, name FROM sqlite_master").all();
+  const tables = new Set(objects.filter((row) => row.type === 'table').map((row) => row.name));
   const missing = requiredTables.filter((name) => !tables.has(name));
   if (missing.length) {
-    throw new MigrationError('schema_invalid', `The database is missing required tables: ${missing.join(', ')}.`, { missing });
+    throw new MigrationError('schema_invalid', `The database is missing required tables: ${missing.join(', ')}.`, { missing, stage: 'tables' });
   }
+
+  for (const [table, columns] of Object.entries(requiredColumns)) {
+    if (!tables.has(table)) continue;
+    const actual = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((column) => column.name));
+    const absent = columns.filter((column) => !actual.has(column));
+    if (absent.length) {
+      throw new MigrationError('schema_invalid', `Table ${table} is missing required columns: ${absent.join(', ')}.`, { table, missing: absent, stage: 'columns' });
+    }
+  }
+
+  const indexes = new Set(objects.filter((row) => row.type === 'index').map((row) => row.name));
+  const missingIndexes = requiredIndexes.filter((name) => !indexes.has(name));
+  if (missingIndexes.length) {
+    throw new MigrationError('schema_invalid', `The database is missing required indexes: ${missingIndexes.join(', ')}.`, { missing: missingIndexes, stage: 'indexes' });
+  }
+
+  const triggers = new Set(objects.filter((row) => row.type === 'trigger').map((row) => row.name));
+  const missingTriggers = requiredTriggers.filter((name) => !triggers.has(name));
+  if (missingTriggers.length) {
+    throw new MigrationError('schema_invalid', `The database is missing required triggers: ${missingTriggers.join(', ')}.`, { missing: missingTriggers, stage: 'triggers' });
+  }
+
+  const foreignKeys = Number(Object.values(db.prepare('PRAGMA foreign_keys').get() ?? {})[0]);
+  if (foreignKeys !== 1) {
+    throw new MigrationError('schema_invalid', 'Foreign keys are not enabled on this connection.', { stage: 'foreign_keys' });
+  }
+
   const version = readUserVersion(db);
   if (expectedVersion !== undefined && version !== expectedVersion) {
     throw new MigrationError('schema_version_mismatch', `Expected schema version ${expectedVersion}, found ${version}.`, { expectedVersion, version });
   }
-  if (!deep) return { version, tables: tables.size };
+  if (!deep) return { version, tables: tables.size, indexes: indexes.size };
 
   const quick = Object.values(db.prepare('PRAGMA quick_check').get() ?? {})[0];
   if (quick !== 'ok') throw new MigrationError('schema_integrity_failed', `quick_check returned ${quick}.`, { detail: quick });
@@ -178,7 +232,7 @@ export function validateSchema(db, expectedVersion, { deep = true, requiredTable
       { sample: foreignKeyProblems.slice(0, 5) },
     );
   }
-  return { version, tables: tables.size, integrity: quick };
+  return { version, tables: tables.size, indexes: indexes.size, integrity: quick };
 }
 
 /* --------------------------------- history -------------------------------- */
@@ -188,8 +242,22 @@ const HISTORY_TABLE = `CREATE TABLE IF NOT EXISTS schema_migrations (
   name        TEXT NOT NULL,
   checksum    TEXT NOT NULL,
   applied_at  TEXT NOT NULL,
-  duration_ms INTEGER NOT NULL
+  duration_ms INTEGER NOT NULL,
+  origin      TEXT NOT NULL DEFAULT 'applied'
 )`;
+
+/**
+ * Create or upgrade the history table. A table created by an earlier build has no
+ * origin column; every row in it came from legacy adoption, so that is the value the
+ * upgrade records.
+ */
+function ensureHistoryTable(db) {
+  db.exec(HISTORY_TABLE);
+  const columns = db.prepare('PRAGMA table_info(schema_migrations)').all().map((column) => column.name);
+  if (!columns.includes('origin')) {
+    db.exec("ALTER TABLE schema_migrations ADD COLUMN origin TEXT NOT NULL DEFAULT 'adopted-legacy'");
+  }
+}
 
 function historyRows(db) {
   const exists = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'").get();
@@ -205,6 +273,8 @@ function historyRows(db) {
  * Anything else is drift and stops the startup.
  */
 export function reconcileHistory(db, migrations, current, { log = console } = {}) {
+  // Older databases have a history table without the provenance column.
+  ensureHistoryTable(db);
   const rows = historyRows(db);
   if (current === 0 && rows.length === 0) return { adopted: 0 };
 
@@ -216,8 +286,8 @@ export function reconcileHistory(db, migrations, current, { log = console } = {}
         throw new MigrationError('migration_file_missing', `Migration ${version} was applied but its file is missing, so the history cannot be adopted.`, { version });
       }
     }
-    db.exec(HISTORY_TABLE);
-    const insert = db.prepare('INSERT INTO schema_migrations (version, name, checksum, applied_at, duration_ms) VALUES (?, ?, ?, ?, 0)');
+    ensureHistoryTable(db);
+    const insert = db.prepare("INSERT INTO schema_migrations (version, name, checksum, applied_at, duration_ms, origin) VALUES (?, ?, ?, ?, 0, 'adopted-legacy')");
     const stamp = new Date().toISOString();
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -299,6 +369,9 @@ export function applyMigrations({
   log = console,
   createBackup = createCliBackupRunner(),
   requiredTables = REQUIRED_TABLES,
+  requiredColumns = REQUIRED_COLUMNS,
+  requiredIndexes = REQUIRED_INDEXES,
+  requiredTriggers = REQUIRED_TRIGGERS,
   now = () => new Date(),
 } = {}) {
   const migrations = discoverMigrations({ dir });
@@ -336,7 +409,7 @@ export function applyMigrations({
 
   if (pending.length === 0) {
     reconcileHistory(db, migrations, current, { log });
-    validateSchema(db, current, { deep: false, requiredTables });
+    validateSchema(db, current, { deep: false, requiredTables, requiredColumns, requiredIndexes, requiredTriggers });
     return { applied: [], from: current, to: current, backup: null, adopted };
   }
 
@@ -347,7 +420,7 @@ export function applyMigrations({
     const lockedPending = planMigrations(migrations, lockedCurrent);
     if (lockedPending.length === 0) {
       adopted += reconcileHistory(db, migrations, lockedCurrent, { log }).adopted;
-      validateSchema(db, lockedCurrent, { deep: false, requiredTables });
+      validateSchema(db, lockedCurrent, { deep: false, requiredTables, requiredColumns, requiredIndexes, requiredTriggers });
       return { applied: [], from: lockedCurrent, to: lockedCurrent, backup: null, adopted };
     }
 
@@ -363,8 +436,9 @@ export function applyMigrations({
     }
 
     adopted += reconcileHistory(db, migrations, lockedCurrent, { log }).adopted;
-    db.exec(HISTORY_TABLE);
-    const record = db.prepare('INSERT INTO schema_migrations (version, name, checksum, applied_at, duration_ms) VALUES (?, ?, ?, ?, ?)');
+    ensureHistoryTable(db);
+    ensureHistoryTable(db);
+    const record = db.prepare("INSERT INTO schema_migrations (version, name, checksum, applied_at, duration_ms, origin) VALUES (?, ?, ?, ?, ?, 'applied')");
     const applied = [];
     for (const migration of lockedPending) {
       const started = Date.now();
@@ -386,7 +460,7 @@ export function applyMigrations({
       applied.push({ version: migration.version, name: migration.name, durationMs: Date.now() - started });
     }
 
-    const validation = validateSchema(db, lockedPending[lockedPending.length - 1].version, { deep: true, requiredTables });
+    const validation = validateSchema(db, lockedPending[lockedPending.length - 1].version, { deep: true, requiredTables, requiredColumns, requiredIndexes, requiredTriggers });
     return {
       applied,
       from: lockedCurrent,

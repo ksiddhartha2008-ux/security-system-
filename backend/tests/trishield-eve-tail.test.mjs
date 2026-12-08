@@ -36,10 +36,16 @@ test('the tailer sends alerts with a collector token and never replays them', as
 
   const evePath = join(dir, 'eve.json');
   const offsetPath = join(dir, 'offset');
+  // Timestamps are anchored to the moment of the run, not to a fixed date. The
+  // seeded demo workspace always holds events from the last few minutes, and the
+  // read-back below asks for page one of a list sorted by occurred_at. A literal
+  // date silently ages below that seed data and the record stops being visible.
+  const sentAt = Date.now();
+  const at = (offset) => new Date(sentAt + offset).toISOString();
   const records = [
-    { timestamp: '2026-11-15T10:00:00Z', event_type: 'alert', src_ip: '198.51.100.61', dest_ip: '10.0.0.5', alert: { signature: 'ET SCAN', signature_id: 2001, severity: 2 } },
-    { timestamp: '2026-11-15T10:00:01Z', event_type: 'dns', src_ip: '10.0.0.5', dns: { rrname: 'example.test' } },
-    { timestamp: '2026-11-15T10:00:02Z', event_type: 'alert', src_ip: '198.51.100.62', dest_ip: '10.0.0.5', alert: { signature: 'ET POLICY', signature_id: 2002, severity: 3 } },
+    { timestamp: at(0), event_type: 'alert', src_ip: '198.51.100.61', dest_ip: '10.0.0.5', alert: { signature: 'ET SCAN', signature_id: 2001, severity: 2 } },
+    { timestamp: at(1000), event_type: 'dns', src_ip: '10.0.0.5', dns: { rrname: 'example.test' } },
+    { timestamp: at(2000), event_type: 'alert', src_ip: '198.51.100.62', dest_ip: '10.0.0.5', alert: { signature: 'ET POLICY', signature_id: 2002, severity: 3 } },
   ];
   writeFileSync(evePath, `${records.map((row) => JSON.stringify(row)).join('\n')}\n{"broken":`);
 

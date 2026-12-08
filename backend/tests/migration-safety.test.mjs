@@ -232,9 +232,9 @@ test('the lock stops a second migration and reclaims only a dead owner', () => {
     assert.throws(() => loose(db, path, migrations), (error) => error.code === 'migration_in_progress');
     assert.equal(readUserVersion(db), 0);
 
-    // A live pid from another host cannot be checked: it is honoured until stale.
-    writeFileSync(lock, JSON.stringify({ pid: 424242, host: 'another-host', at: new Date().toISOString() }), 'utf8');
-    assert.throws(() => loose(db, path, migrations), (error) => error.code === 'migration_in_progress');
+    // A lock from another host can never be proven dead here, so it is never reclaimed.
+    writeFileSync(lock, JSON.stringify({ pid: 424242, host: 'another-host', at: new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString() }), 'utf8');
+    assert.throws(() => loose(db, path, migrations), (error) => error.code === 'migration_lock_foreign_host');
 
     // The same host with a dead pid is reclaimed.
     writeFileSync(lock, JSON.stringify({ pid: 999999, host: hostname(), at: new Date().toISOString() }), 'utf8');

@@ -1,10 +1,11 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
-  closeSync, existsSync, openSync, readFileSync, readdirSync, rmSync, writeSync,
+  closeSync, existsSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, readdirSync,
+  renameSync, rmSync, unlinkSync, writeSync,
 } from 'node:fs';
 import { hostname } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /**
@@ -24,7 +25,9 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_MIGRATIONS_DIR = join(here, '..', '..', 'migrations');
 export const LOCK_NAME = 'migrate.lock';
-export const LOCK_STALE_MS = 30 * 60 * 1000;
+// Age alone never makes a lock stale. This window only bounds the clock skew tolerated
+// when validating a recorded timestamp that claims to sit in the future.
+export const LOCK_CLOCK_SKEW_MS = 5 * 60 * 1000;
 
 export const REQUIRED_COLUMNS = Object.freeze({
   users: ['id', 'org_id', 'email', 'password_hash', 'role', 'status', 'mfa_secret', 'email_verified'],
@@ -112,8 +115,19 @@ export function planMigrations(migrations, current) {
 
 /* --------------------------------- locking -------------------------------- */
 
+/**
+ * A lock is never reclaimed because it is old. It is reclaimed only when the recorded
+ * owner is on this host and its process is verified gone. Every other state is treated
+ * as possibly live and stops the migration with a manual recovery instruction: a lock
+ * that cannot be interpreted is a lock that cannot be proven free.
+ */
 function lockPath(dbPath) {
-  return join(dirname(dbPath), LOCK_NAME);
+  const dir = dirname(resolve(dbPath));
+  const path = join(dir, LOCK_NAME);
+  if (basename(path) !== LOCK_NAME || dirname(path) !== dir) {
+    throw new MigrationError('migration_lock_path_invalid', 'The migration lock path escapes the database directory.');
+  }
+  return path;
 }
 
 function processAlive(pid) {
@@ -127,50 +141,245 @@ function processAlive(pid) {
   }
 }
 
+function describeHolder(holder) {
+  if (!holder) return 'an unidentified owner';
+  return `pid ${holder.pid} on ${holder.host ?? 'an unknown host'}`;
+}
+
 /**
- * Acquire the migration lock. A lock is stale only when it is old AND its process
- * is gone on this host; a live process is never overridden.
+ * Classify the lock file without following a symbolic link. Returns one of:
+ *   { state: 'missing' }
+ *   { state: 'invalid', text, reason }
+ *   { state: 'ok', text, payload }
+ * Throws when the path is unsafe or cannot be read, because an uninspectable lock
+ * must stop the migration instead of being deleted.
+ */
+function inspectLock(path) {
+  let stat;
+  try {
+    stat = lstatSync(path);
+  } catch (error) {
+    if (error.code === 'ENOENT') return { state: 'missing' };
+    throw new MigrationError(
+      'migration_lock_unreadable',
+      `The migration lock at ${path} cannot be inspected (${error.code}), so it cannot be proven free. Stop and inspect it by hand.`,
+      { lockPath: path, cause: error.code },
+    );
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new MigrationError(
+      'migration_lock_unsafe_path',
+      `The migration lock path ${path} is not a regular file. Refusing to follow or delete it.`,
+      { lockPath: path },
+    );
+  }
+
+  let text;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch (error) {
+    throw new MigrationError(
+      'migration_lock_unreadable',
+      `The migration lock at ${path} exists but cannot be read (${error.code}). Stop and inspect it by hand.`,
+      { lockPath: path, cause: error.code },
+    );
+  }
+
+  let payload;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    return { state: 'invalid', text, reason: 'not valid JSON' };
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return { state: 'invalid', text, reason: 'not a JSON object' };
+  }
+
+  const pid = Number(payload.pid);
+  const host = typeof payload.host === 'string' ? payload.host.trim() : '';
+  const atMs = typeof payload.at === 'string' ? Date.parse(payload.at) : NaN;
+  if (!Number.isInteger(pid) || pid <= 0) return { state: 'invalid', text, payload, reason: 'missing or non-numeric pid' };
+  if (!host) return { state: 'invalid', text, payload, reason: 'missing host' };
+  if (!Number.isFinite(atMs)) return { state: 'invalid', text, payload, reason: 'missing or unparseable timestamp' };
+  return { state: 'ok', text, payload: { pid, host, at: payload.at, atMs } };
+}
+
+/** Exclusive create plus write, removing the file if the write fails. */
+function writeExclusive(path, payload) {
+  const fd = openSync(path, 'wx', 0o600);
+  let written = false;
+  try {
+    writeSync(fd, payload);
+    fsyncSync(fd);
+    written = true;
+  } finally {
+    try { closeSync(fd); } catch { /* already closed */ }
+    if (!written) {
+      // Never leave a half-written lock behind: a partial file is unverifiable and
+      // would force a manual recovery for a transient write error.
+      try { rmSync(path, { force: true }); } catch { /* best effort */ }
+    }
+  }
+}
+
+/**
+ * Create the lock atomically with its content already present: the payload is written
+ * and flushed to a private temporary file, then hard linked into place. The link either
+ * fails with EEXIST or publishes a complete lock, so a reader never observes a partial
+ * file. Mode 0600 is applied at creation.
+ *
+ * Filesystems without hard links (some network shares and removable media) fall back to
+ * an exclusive create followed by a write. That keeps the mutual exclusion of O_EXCL but
+ * reopens a very small window in which the file exists empty; a reader treats an empty
+ * or partial lock as unverifiable and stops, so the fallback cannot start a second
+ * writer.
+ */
+function createLockFile(path, payload) {
+  const temp = `${path}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+  let published = false;
+  try {
+    const fd = openSync(temp, 'wx', 0o600);
+    try {
+      writeSync(fd, payload);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    try {
+      linkSync(temp, path);
+      published = true;
+    } catch (error) {
+      if (!['EPERM', 'ENOTSUP', 'EXDEV'].includes(error.code)) throw error;
+    }
+  } finally {
+    rmSync(temp, { force: true });
+  }
+  if (!published) writeExclusive(path, payload);
+}
+
+/**
+ * Reclaim a lock whose owner is on this host and verified dead. The move is atomic, so
+ * only one of several waiting processes can win it, and the moved content is compared
+ * with what was inspected before it is discarded.
+ */
+function reclaimVerifiedDeadLock(path, inspected, log) {
+  const quarantine = `${path}.${process.pid}.${randomUUID().slice(0, 8)}.stale`;
+  try {
+    renameSync(path, quarantine);
+  } catch (error) {
+    // Another process moved or released it first; the retry loop decides what is left.
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+
+  let moved = null;
+  try { moved = readFileSync(quarantine, 'utf8'); } catch { moved = null; }
+  if (moved !== inspected.text) {
+    try { linkSync(quarantine, path); } catch { /* the original may already be back */ }
+    if (existsSync(path)) rmSync(quarantine, { force: true });
+    throw new MigrationError(
+      'migration_lock_unverifiable',
+      `The migration lock at ${path} changed while it was being inspected, so its owner could not be proven dead. Stop and inspect it by hand.`,
+      { lockPath: path },
+    );
+  }
+
+  rmSync(quarantine, { force: true });
+  log.warn?.(`[db] reclaimed the migration lock at ${path}: ${describeHolder(inspected.payload)} is verified dead on this host`);
+}
+
+/**
+ * Acquire the migration lock, failing closed when ownership cannot be proven.
+ *
+ * | state                                   | action                    |
+ * | --------------------------------------- | ------------------------- |
+ * | no lock                                 | create atomically         |
+ * | same host, pid verified alive           | refuse, migration running |
+ * | same host, pid verified dead            | validate, then reclaim    |
+ * | another host                            | refuse, manual recovery   |
+ * | unreadable, malformed, missing pid/host | refuse, manual recovery   |
+ * | symbolic link or directory              | refuse, unsafe path       |
  */
 export function acquireMigrationLock(dbPath, { now = Date.now(), pid = process.pid, log = console } = {}) {
   const path = lockPath(dbPath);
-  const payload = JSON.stringify({ pid, host: hostname(), at: new Date(now).toISOString() });
+  const host = hostname();
+  const payload = JSON.stringify({ pid, host, at: new Date(now).toISOString() });
 
-  const create = () => {
-    const fd = openSync(path, 'wx', 0o600);
-    try { writeSync(fd, payload); } finally { closeSync(fd); }
-  };
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      createLockFile(path, payload);
+      return () => releaseLock(path, payload, log);
+    } catch (error) {
+      if (error.code === 'ENOENT') {
+        throw new MigrationError(
+          'migration_lock_unavailable',
+          `The migration lock at ${path} could not be created because its directory is missing.`,
+          { lockPath: path },
+        );
+      }
+      if (error.code !== 'EEXIST') throw error;
+    }
 
-  try {
-    create();
-  } catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-    let holder = null;
-    try { holder = JSON.parse(readFileSync(path, 'utf8')); } catch { holder = null; }
-    const age = now - Date.parse(holder?.at ?? 0);
-    const sameHost = holder?.host === hostname();
-    // A live process on this host always wins, whatever the age.
-    if (sameHost && processAlive(Number(holder?.pid))) {
+    const inspected = inspectLock(path);
+    if (inspected.state === 'missing') continue;
+
+    if (inspected.state === 'invalid') {
       throw new MigrationError(
-        'migration_in_progress',
-        `Another process (pid ${holder.pid}) is migrating this database. Wait for it to finish, or remove ${path} if you are certain it crashed.`,
+        'migration_lock_unverifiable',
+        `The migration lock at ${path} cannot be interpreted (${inspected.reason}), so it cannot be proven free. Stop and follow the manual recovery procedure.`,
+        { lockPath: path, reason: inspected.reason },
+      );
+    }
+
+    const holder = inspected.payload;
+    if (holder.host !== host) {
+      throw new MigrationError(
+        'migration_lock_foreign_host',
+        `The migration lock at ${path} belongs to ${describeHolder(holder)}, which is not this host. This host cannot prove that process is gone, so the lock is not reclaimed. Follow the manual recovery procedure.`,
         { lockPath: path, holder },
       );
     }
-    // An unreadable lock or one from another host cannot be checked by pid, so it is
-    // only reclaimed after the stale window.
-    if ((!holder || !sameHost) && Number.isFinite(age) && age < LOCK_STALE_MS) {
+    if (holder.pid === pid || processAlive(holder.pid)) {
       throw new MigrationError(
         'migration_in_progress',
-        `A migration lock is held by ${holder?.pid ?? 'an unknown process'}. If that process is not running, remove ${path}.`,
+        `Another process (${describeHolder(holder)}) is migrating this database. Wait for it to finish.`,
         { lockPath: path, holder },
       );
     }
-    log.warn?.(`[db] removing a stale migration lock left at ${path}`);
-    rmSync(path, { force: true });
-    create();
+    if (holder.atMs > now + LOCK_CLOCK_SKEW_MS) {
+      throw new MigrationError(
+        'migration_lock_unverifiable',
+        `The migration lock at ${path} records a timestamp in the future, so its state cannot be trusted. Follow the manual recovery procedure.`,
+        { lockPath: path, holder },
+      );
+    }
+
+    reclaimVerifiedDeadLock(path, inspected, log);
   }
 
-  return () => rmSync(path, { force: true });
+  throw new MigrationError(
+    'migration_in_progress',
+    `The migration lock at ${path} could not be acquired after several attempts. Another process is likely starting; retry once it is idle.`,
+    { lockPath: path },
+  );
+}
+
+/** Remove the lock only when it is still the exact one this process wrote. */
+function releaseLock(path, payload, log) {
+  let current;
+  try {
+    current = readFileSync(path, 'utf8');
+  } catch (error) {
+    // Already gone is the normal path; anything else leaves the lock for a human.
+    if (error.code === 'ENOENT') return;
+    log.warn?.(`[db] the migration lock at ${path} could not be read while releasing it; leaving it in place`);
+    return;
+  }
+  if (current !== payload) {
+    log.warn?.(`[db] not releasing the migration lock at ${path}: it is owned by another process`);
+    return;
+  }
+  try { unlinkSync(path); } catch (error) { if (error.code !== 'ENOENT') throw error; }
 }
 
 /* ---------------------------- schema validation --------------------------- */

@@ -93,16 +93,37 @@ current" and wrote nothing.
 
 ## 4. Locking
 
-`migrate.lock` in the database directory, created with `O_EXCL` and mode 0600,
-holding pid, host and timestamp.
+`migrate.lock` in the database directory, mode 0600, holding pid, host and timestamp.
+It is created by writing the payload to a private temporary file, flushing it, and hard
+linking it into place, so a concurrent reader never observes a partial file and `EEXIST`
+is the only way to lose the race.
 
-- A live pid on this host always wins, whatever the age of the file.
-- A lock from another host, or one that cannot be parsed, is honoured until the
-  stale window (30 minutes) and only then reclaimed, because its pid cannot be
-  checked here.
-- A lock whose pid is dead on this host is reclaimed immediately and the reclaim is
-  logged.
-- The lock is released in `finally`, on success and on failure.
+A lock is never reclaimed because it is old. Age is not evidence that an owner is gone.
+
+| Lock state | Behaviour |
+| --- | --- |
+| No lock | Created atomically |
+| Same host, pid verified alive | Refused, `migration_in_progress` |
+| Same host, pid verified dead | Reclaimed after validating the record, and logged |
+| Another host | Refused, `migration_lock_foreign_host` |
+| Malformed, or missing pid, host or timestamp | Refused, `migration_lock_unverifiable` |
+| Unreadable | Refused, `migration_lock_unreadable` |
+| Symbolic link or directory | Refused, `migration_lock_unsafe_path` |
+
+Validation before a reclaim means: the path is a regular file, the content parses, pid
+and host are present, the recorded time is not in the future beyond a five minute clock
+skew, and the pid is confirmed gone. The reclaim is an atomic rename, and the moved
+bytes are compared with what was inspected before they are discarded, so a lock that
+changed underneath is restored and refused instead of being deleted.
+
+The lock is released in `finally`, on success and on failure, and only while the file
+still holds the exact payload this process wrote. A process never removes another
+owner's lock.
+
+The earlier behaviour, which reclaimed a foreign-host or unparseable lock after 30
+minutes, is withdrawn: it could start a second writer on a database another host was
+still migrating. Manual recovery for the refused states is documented in
+[MIGRATION-LOCK-RECOVERY.md](./MIGRATION-LOCK-RECOVERY.md).
 
 This is the right mechanism for the deployment this application has: one host, one
 filesystem. A distributed lock is not introduced.
@@ -231,10 +252,28 @@ Run on 18 November 2026 against commit `bff53f8`:
 The four skips are the pre-existing PostgreSQL and Redis cases plus two POSIX-only
 file-mode tests from Phase 2.2.
 
+### Lock ownership repair, 8 December 2026
+
+A review found that a foreign-host, malformed or incomplete lock was reclaimed purely
+because it was older than 30 minutes: a fail-open path that could start a second writer
+while another host was still migrating. The reclaim rule is now ownership based and is
+described in Section 4; the manual path is in
+[MIGRATION-LOCK-RECOVERY.md](./MIGRATION-LOCK-RECOVERY.md).
+
+| Command | Result |
+| --- | --- |
+| `node --test tests/migration-lock.test.mjs` | 15 tests, 15 passed |
+| `node --test tests/migration-safety.test.mjs` | 21 tests, 21 passed |
+| `npm test` | 273 tests, 269 passed, 4 skipped, 0 failed |
+| `npm run typecheck` | clean |
+| `npm run build` | success |
+| `npm run scan:secrets` | clean |
+
 ## 11. Deployment instructions
 
 - `npm test` covers the runner; `node --test backend/tests/migration-safety.test.mjs`
-  runs the 21 migration cases alone.
+  runs the 21 migration cases alone, and
+  `node --test backend/tests/migration-lock.test.mjs` runs the 15 lock-ownership cases.
 - Deploy the new build and restart. Pending migrations run before the port opens.
 - Set `BACKUP_DIR` (default `./backups`) and the backup keyring before upgrading a
   production database; otherwise the upgrade refuses to run.

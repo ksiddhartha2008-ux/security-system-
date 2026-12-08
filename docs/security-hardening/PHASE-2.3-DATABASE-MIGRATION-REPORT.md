@@ -83,15 +83,21 @@ contains `VACUUM`, `ATTACH` or a PRAGMA that must run outside a transaction.
 
 ## G. Lock implementation
 
-`migrate.lock` in the database directory, `O_EXCL`, mode 0600, containing pid, host
-and timestamp.
+`migrate.lock` in the database directory, mode 0600, containing pid, host and
+timestamp, created atomically through a flushed temporary file and a hard link.
 
 | Situation | Behaviour |
 | --- | --- |
 | Live pid on this host | Refuse with `migration_in_progress`, whatever the age |
-| Dead pid on this host | Reclaim immediately, log the reclaim |
-| Another host, or unreadable lock | Honour until the 30 minute stale window, then reclaim |
+| Dead pid on this host | Validate the record, reclaim atomically, log the reclaim |
+| Another host | Refuse with `migration_lock_foreign_host`, never reclaim |
+| Malformed, or missing pid, host or timestamp | Refuse with `migration_lock_unverifiable` |
+| Unreadable, symbolic link or directory | Refuse, do not follow and do not delete |
 | Current process finishes or fails | Release in `finally`, only the lock it created |
+
+The 30 minute reclaim of foreign-host and unparseable locks described in the first
+revision of this report is removed; it was a fail-open path. Manual recovery is in
+[MIGRATION-LOCK-RECOVERY.md](./MIGRATION-LOCK-RECOVERY.md).
 
 SQLite's own `BEGIN IMMEDIATE` is the second layer: even a lock bypassed by hand
 cannot produce two concurrent writers.

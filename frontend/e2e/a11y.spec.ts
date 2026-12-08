@@ -165,21 +165,23 @@ test.describe('accessibility', () => {
     }
   });
 
-  test('the active tab pill moves and arrow keys change the tab', async ({ page }) => {
+  test('the active tab marker moves and arrow keys change the tab', async ({ page }) => {
     await page.goto('/settings');
-    const pill = page.locator('.tab-pill');
-    await expect(pill).toBeVisible();
-    const before = await pill.boundingBox();
-    await page.getByRole('tab', { name: 'Integrations' }).click();
-    await expect(page.getByRole('tab', { name: 'Integrations' })).toHaveAttribute('aria-selected', 'true');
-    await page.waitForTimeout(420);
-    const after = await pill.boundingBox();
-    expect(after?.x ?? 0).toBeGreaterThan(before?.x ?? 0);
+    // The active marker is the selected tab's underline. Tabs.tsx still measures and
+    // positions a pill element, but it is deliberately not drawn, so the underline is
+    // the affordance that carries the state.
+    const integrations = page.getByRole('tab', { name: 'Integrations' });
+    const auditLog = page.getByRole('tab', { name: 'Audit log' });
+    await integrations.click();
+    await expect(integrations).toHaveAttribute('aria-selected', 'true');
+    await expect(integrations).toHaveClass(/active/);
     await expect(page.getByRole('tabpanel')).toHaveAttribute('aria-labelledby', /settings-tab-integrations/);
-    await page.getByRole('tab', { name: 'Integrations' }).focus();
+    await integrations.focus();
     await page.keyboard.press('ArrowRight');
-    await expect(page.getByRole('tab', { name: 'Audit log' })).toBeFocused();
-    await expect(page.getByRole('tab', { name: 'Audit log' })).toHaveAttribute('aria-selected', 'true');
+    await expect(auditLog).toBeFocused();
+    await expect(auditLog).toHaveAttribute('aria-selected', 'true');
+    await expect(auditLog).toHaveClass(/active/);
+    await expect(integrations).not.toHaveClass(/active/);
   });
 
   test('the theme choice survives a reload without a flash of the other theme', async ({ page }) => {

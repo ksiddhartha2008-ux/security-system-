@@ -58,6 +58,14 @@ export function ScrollReveal({
 }
 
 /**
+ * How long a metric may wait for an intersection before it settles silently. A metric
+ * that is already on screen reveals on the first observer callback, well inside this
+ * window, so the count-up is unaffected; one that is below the fold settles unwatched
+ * rather than showing a placeholder zero.
+ */
+const SETTLE_FALLBACK_MS = 500;
+
+/**
  * Counts from the previous value to the new one. The visible number is hidden
  * from assistive technology and a static, final value is exposed instead, so a
  * screen reader never hears every intermediate frame.
@@ -120,6 +128,19 @@ export function AnimatedMetric({
     // `run` reads the current reduced-motion value; it is intentionally not a dependency.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inView, animateOnView, target, duration]);
+
+  useEffect(() => {
+    if (!animateOnView || reduced || revealed.current) return undefined;
+    // A metric below the fold never intersects, so its count never starts and the
+    // visible text would read zero while assistive technology reads the real value.
+    const timer = window.setTimeout(() => {
+      if (revealed.current) return;
+      revealed.current = true;
+      shown.current = target;
+      setDisplay(target);
+    }, SETTLE_FALLBACK_MS);
+    return () => window.clearTimeout(timer);
+  }, [animateOnView, reduced, target]);
 
   useEffect(() => {
     if (!revealed.current) return;

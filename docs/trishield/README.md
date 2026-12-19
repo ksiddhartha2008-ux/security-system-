@@ -70,3 +70,31 @@ Status vocabulary used everywhere in this folder:
 - [OPERATIONS.md](OPERATIONS.md): isolated verification, key rotation,
   troubleshooting, rollback.
 - [TEST_EVIDENCE.md](TEST_EVIDENCE.md): exact commands and results.
+
+## Adapter layer and infrastructure-first records
+
+These files cover the provider adapter layer (`backend/src/services/integrations/`)
+and the infrastructure-first implementation pass. Where they disagree with the
+older files above, the older files describe the state before that pass.
+
+- [IMPLEMENTATION_BASELINE.md](IMPLEMENTATION_BASELINE.md): what existed, what was
+  reused, what was blocked.
+- [TARGET_ARCHITECTURE.md](TARGET_ARCHITECTURE.md): the three-layer map against the
+  actual modules.
+- [INTEGRATION_MATRIX.md](INTEGRATION_MATRIX.md): provider, capability, code status,
+  credentials, setup, test evidence, last verified, blockers.
+- [THREAT_MODEL.md](THREAT_MODEL.md): threats and the controls that exist, with
+  residual risk.
+- [TELEMETRY_SCHEMA.md](TELEMETRY_SCHEMA.md): the normalized event schema and the
+  collector record shapes.
+- [RESPONSE_POLICY.md](RESPONSE_POLICY.md): typed actions, approval, TTL, read-back,
+  rollback and the default dry-run posture.
+- [COLLEGE_WEBSITE_ONBOARDING.md](COLLEGE_WEBSITE_ONBOARDING.md): onboarding order
+  for a college website.
+- [DEPLOYMENT_RUNBOOK.md](DEPLOYMENT_RUNBOOK.md): environment variables, probe
+  commands and rollback.
+- [TEST_AND_VERIFICATION_REPORT.md](TEST_AND_VERIFICATION_REPORT.md): exact
+  commands, counts, mock versus real, known gaps.
+- [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md): acceptance criteria with
+  `PASSED`, `BLOCKED` or `NOT_RUN` and remaining requirements.
+

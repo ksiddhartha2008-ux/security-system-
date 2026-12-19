@@ -10,7 +10,7 @@ import {
   refreshFirewallHealth, rejectAction, rollbackAction,
 } from '../services/firewall.js';
 import {
-  createCollector, collectorHealth, endpointSummary, revokeCollector,
+  createCollector, collectorHealth, endpointSummary, listCollectors, revokeCollector,
 } from '../services/trishieldIngest.js';
 import {
   addressIsProtected, fingerprintAddress, infrastructureSummary, listInfrastructureAddresses,
@@ -18,6 +18,10 @@ import {
 } from '../services/infraAddresses.js';
 import { ensurePolicies, listPolicies } from '../services/trishieldPolicy.js';
 import { checkIntegration, healthSummary, integrationHealth, INTEGRATION_KEYS } from '../services/trishieldHealth.js';
+import { createIntegrationRegistry } from '../services/integrations/index.js';
+import { createCloudflareAdapter } from '../services/integrations/cloudflare.js';
+import { createSuricataAdapter } from '../services/integrations/suricata.js';
+import { createWazuhAdapter } from '../services/integrations/wazuh.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -99,6 +103,42 @@ router.get('/status', asyncHandler(async (req, res) => {
 router.get('/health', asyncHandler(async (req, res) => {
   const { counts } = healthSummary(req.user.orgId);
   return ok(res, { integrations: integrationHealth(req.user.orgId), counts });
+}));
+
+/**
+ * Provider adapters, org scoped. The catalog is static and cheap; a probe reaches
+ * the provider, so only an administrator may trigger one and it is rate limited.
+ * Keeping the two apart means a dashboard render can never cause an outbound call.
+ */
+function integrationRegistry(orgId) {
+  return createIntegrationRegistry({
+    adapters: [
+      createCloudflareAdapter(),
+      createSuricataAdapter({
+        listCollectors: () => listCollectors(orgId).filter((row) => row.kind === 'suricata' && row.status !== 'disabled'),
+        latestEventAt: () => get(
+          "SELECT MAX(occurred_at) AS at FROM security_events WHERE org_id = ? AND source = 'suricata'",
+          orgId,
+        )?.at ?? null,
+      }),
+      createWazuhAdapter(),
+    ],
+  });
+}
+
+router.get('/integrations', asyncHandler(async (req, res) => ok(res, {
+  adapters: integrationRegistry(req.user.orgId).catalog(),
+  note: 'A catalog entry is a declared adapter, not a verified control. Probe one to read its evidence.',
+})));
+
+router.get('/integrations/:key', requireRole('admin'), rateLimit({ windowMs: 60_000, max: 12, keyPrefix: 'trishield-integrations', failMode: 'closed' }), asyncHandler(async (req, res) => {
+  const key = String(req.params.key ?? '');
+  const registry = integrationRegistry(req.user.orgId);
+  if (!registry.get(key)) throw notFound('Unknown integration adapter');
+  const rows = await registry.describeAll({ only: [key] });
+  const integration = rows[0];
+  audit(req, 'trishield.integration.probed', 'integration', key, { state: integration?.state ?? null });
+  return ok(res, { integration });
 }));
 
 router.post('/health/:key/check', requireRole('admin'), rateLimit({ windowMs: 60_000, max: 20, keyPrefix: 'trishield-health', failMode: 'closed' }), asyncHandler(async (req, res) => {

@@ -27,7 +27,13 @@ The browser never receives database credentials and never chooses its organizati
 | `backend/src/db.js` | `node:sqlite` connection, migration runner, query helpers, id generation, transactions |
 | `backend/src/lib/auth.js` | scrypt hashes, session cookies, `requireAuth` / `requireRole`, origin check |
 | `backend/src/lib/http.js` | error envelope, async wrapper, pagination, validation formatting |
-| `backend/src/services/detection.js` | nine deterministic rules, scoring model, explanation payload |
+| `backend/src/services/detection.js` | 12 platform deterministic rules, scoring model, explanation payload |
+| `backend/src/services/websiteRules.js` | 14 deterministic website rules |
+| `backend/src/services/correlation.js`, `services/websiteIncidents.js` | Deterministic incident correlation |
+| `backend/src/services/firewall.js`, `services/trishieldPolicy.js` | Typed response actions, approval, read-back, rollback, auto-block policy |
+| `backend/src/services/integrations/` | Read-only provider adapter contract and Cloudflare, Suricata, Wazuh adapters |
+| `backend/src/services/trishieldHealth.js`, `trishieldIngest.js`, `infraAddresses.js` | Integration health engine, collector ingest, address inventory |
+| `backend/src/services/backup/`, `services/database/` | Encrypted backups, migration safety and lock, at-rest checks |
 | `backend/src/services/simulation.js` | five scenario definitions, seeded RNG, round driver, outcome scoring, report |
 | `backend/src/services/phishing.js` | SSRF-safe URL fetching, heuristics, reputation adapters |
 | `backend/src/services/mirofish.js` | HTTP adapter for the separate MiroFish service |
@@ -48,17 +54,19 @@ The browser never receives database credentials and never chooses its organizati
 
 ## Data model
 
-41 tables in five groups. Schema v5.
+52 tables in six groups. Schema v9 (`001_init` through `009_password_reset`).
 
-**Identity** `organizations`, `users`, `sessions`, `login_attempts`, `audit_logs`.
+**Identity** `organizations`, `users`, `sessions`, `login_attempts`, `audit_logs`, `mfa_challenges`, `email_verification_tokens`, `password_reset_tokens`.
 
 **Telemetry and detection** `security_events`, `detection_rules`, `detections`, `network_events`, `assets`.
 
-**Response** `incidents`, `incident_events`, `investigations`, `investigation_notes`, `iocs`, `intel_lookups`, `phishing_scans`, `vulnerabilities`, `response_workflows`, `workflow_executions`, `forensic_evidence`, `custody_records`.
+**Response and investigation** `incidents`, `incident_events`, `incident_detections`, `incident_entities`, `investigations`, `investigation_notes`, `iocs`, `intel_lookups`, `phishing_scans`, `vulnerabilities`, `response_workflows`, `workflow_executions`, `forensic_evidence`, `custody_records`.
 
-**Simulation and reporting** `simulations`, `simulation_agents`, `simulation_events`, `simulation_reports`, `reports`, `integration_configs`.
+**Simulation and reporting** `simulations`, `simulation_agents`, `simulation_events`, `simulation_reports`, `reports`, `integration_configs`, `demo_runs`.
 
-**Website protection** `website_sites`, `domain_verifications`, `site_api_keys`, `website_event_ids`, `website_verification_attempts`, `website_usage`, `website_jobs`, `notifications`, `incident_entities`, `incident_detections`, `website_deletion_requests`.
+**Website protection** `website_sites`, `domain_verifications`, `site_api_keys`, `website_event_ids`, `website_verification_attempts`, `website_usage`, `website_jobs`, `notifications`, `website_deletion_requests`.
+
+**TriShield** `firewall_actions`, `firewall_rules`, `trishield_allowlist`, `trishield_collectors`, `trishield_health_checks`, `trishield_policies`, `endpoint_agents`, `infra_addresses`, `ip_vault`.
 
 Key relationships:
 
@@ -89,7 +97,7 @@ event ingest (session API or website SDK key)
    -> insert security_event
    -> evaluateRules(orgId)  (inline, post commit or on demand)
         -> per enabled rule: aggregate query over the rule window
-        -> 18 rules: 9 platform + 9 website
+        -> 26 rules: 12 platform + 14 website
         -> score = base severity + capped factor weights + asset criticality + confidence lift
         -> de-duplicate against detections from the last two hours by signature
         -> insert detection with explanation JSON
@@ -128,7 +136,7 @@ Nothing in the request path depends on MiroFish being available.
 
 - **Routing** - `react-router-dom` with public routes (`/`, `/login`, `/signup`, `/privacy`, `/terms`) and an authenticated shell for every module. Unknown paths render a custom 404. Each route sets a document title.
 - **Data layer** - a small `useApi` hook with abort handling, plus explicit `api.post/patch/del` calls for mutations. Paginated responses keep their `{ data, meta }` envelope; single resources are unwrapped.
-- **Design system** - CSS custom properties plus a small component layer (`.card`, `.btn`, `.badge`, `.table`, `.drawer`) styled with Tailwind v4 utilities where layout benefits. One accent colour, one radius token, severity always paired with a text label.
+- **Design system** - Astryx 0.7.13 supplies the shell, navigation, badges, inputs and layout primitives. The SecureFlow theme extends the neutral theme with a dark SOC palette and semantic severity colours; it is compiled from `frontend/src/lib/theme/secureflowTheme.ts` to CSS and checked in CI. Page components stay application owned and read the same tokens.
 - **Charts** - hand written SVG components (trend, bars, donut, ranked bars, sparkline, risk gauge) with `<title>` equivalents via `aria-label`. No external chart dependency.
 - **States** - every data view has loading skeletons, an error state with retry and an empty state. Mutations surface toasts. A top level error boundary keeps a render failure from blanking the screen.
 - **Accessibility** - skip link, focus trap in dialogs and drawers, Escape to close, visible focus rings, `aria-expanded` on disclosure controls, tables with header cells, no colour-only severity.
@@ -144,6 +152,16 @@ Nothing in the request path depends on MiroFish being available.
 | Native simulation engine | MiroFish cannot run here (Python 3.11-3.12, LLM and Zep keys). A real engine avoids fake results. |
 | SSE plus polling | Live updates without a websocket dependency, with polling as a fallback for long runs. |
 | Hand written charts | Keeps the bundle small and the visual language consistent. |
+
+## Provider adapter boundary
+
+`backend/src/services/integrations/` is the read-only integration boundary. The
+registry holds Cloudflare, Suricata and Wazuh adapters. `contract.js` defines the
+states (`NOT_CONFIGURED`, `CONFIGURED`, `CONNECTED`, `VERIFIED`, `DEGRADED`,
+`ERROR`, `UNAVAILABLE`), capability status, evidence kinds and failure
+classification. Routes expose the static catalog and an admin-only probe. No
+adapter writes to a provider and none declares an action type. See
+[TRISHIELD_INFRASTRUCTURE.md](TRISHIELD_INFRASTRUCTURE.md) for the layer map.
 
 ## Scaling path
 

@@ -1,0 +1,46 @@
+name: Bug report
+description: Report a reproducible defect in the application, a test or a document.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not include real credentials, session tokens, personal data or live customer data.
+        For a security vulnerability, use a private security advisory from the Security tab instead of this form.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you expected and what you observed.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Commands, route or screen, and input shape with secrets removed.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Commit or branch
+      description: "`git rev-parse --short HEAD` and branch name"
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Backend API
+        - Frontend
+        - Detection or correlation
+        - Website protection or SDK
+        - TriShield or integrations
+        - Database or migrations
+        - Tests or CI
+        - Documentation
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: Error code, request id, relevant test output. Remove secrets first.

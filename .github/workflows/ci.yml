@@ -41,6 +41,8 @@ jobs:
         run: npm run check:theme
       - name: Astryx integration check
         run: npm run check:astryx
+      - name: Type check frontend
+        run: npm run typecheck --prefix frontend
       - name: Type check and build frontend
         run: npm run build --prefix frontend
       - name: Motion formatting tests

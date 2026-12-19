@@ -5,14 +5,20 @@ Start with the [project README](../README.md).
 ## Architecture and data
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) - components, data model, request flow
+- [TRISHIELD_INFRASTRUCTURE.md](TRISHIELD_INFRASTRUCTURE.md) - three-layer defense map and the read-only adapter boundary
+- [DATA_FLOW.md](DATA_FLOW.md) - ingestion, detection, correlation, response and audit flow
 - [API_DOCUMENTATION.md](API_DOCUMENTATION.md) - endpoint reference
 - [DASHBOARD_DATA_DICTIONARY.md](DASHBOARD_DATA_DICTIONARY.md) - every dashboard metric and its query
 
 ## Security
 
-- [security-hardening/BASELINE-AUDIT.md](security-hardening/BASELINE-AUDIT.md) - read-only baseline audit with evidence, severity and status
-- [security-hardening/REMEDIATION-ROADMAP.md](security-hardening/REMEDIATION-ROADMAP.md) - ordered fixes and dependencies`r`n- [security-hardening/PHASE-1.1-ADMIN-MFA.md](security-hardening/PHASE-1.1-ADMIN-MFA.md) - implemented administrator MFA enforcement, tests and limits`r`n- [security-hardening/PHASE-1.2-REGISTRATION-ENUMERATION.md](security-hardening/PHASE-1.2-REGISTRATION-ENUMERATION.md) - neutral registration responses, session change, concurrency and rate-limit evidence
+- [SECURITY_MODEL.md](SECURITY_MODEL.md) - assets, trust boundaries, threats and controls
 - [SECURITY.md](SECURITY.md) - controls, threat model, reporting
+- [security-hardening/BASELINE-AUDIT.md](security-hardening/BASELINE-AUDIT.md) - read-only baseline audit with evidence, severity and status
+- [security-hardening/REMEDIATION-ROADMAP.md](security-hardening/REMEDIATION-ROADMAP.md) - ordered fixes and dependencies
+- [security-hardening/PHASE-1.1-ADMIN-MFA.md](security-hardening/PHASE-1.1-ADMIN-MFA.md) - administrator MFA enforcement, tests and limits
+- [security-hardening/PHASE-1.2-REGISTRATION-ENUMERATION.md](security-hardening/PHASE-1.2-REGISTRATION-ENUMERATION.md) - neutral registration responses, session change, concurrency and rate-limit evidence
+- [security-hardening/MIGRATION-LOCK-RECOVERY.md](security-hardening/MIGRATION-LOCK-RECOVERY.md) - fail-closed migration lock and recovery
 - [SECURITY_AUDIT.md](SECURITY_AUDIT.md) - findings with severity and evidence
 - [SECURITY_REMEDIATION_PLAN.md](SECURITY_REMEDIATION_PLAN.md) - phased plan and status
 - [SECURITY_TEST_MATRIX.md](SECURITY_TEST_MATRIX.md) - control to test mapping
@@ -41,6 +47,16 @@ Start with the [project README](../README.md).
 - [trishield/SECURITY.md](trishield/SECURITY.md) - threat model, ASVS 5.0 and NIST 800-207 mapping, known gaps
 - [trishield/OPERATIONS.md](trishield/OPERATIONS.md) - isolated firewall verification, deployment, rollback, troubleshooting
 - [trishield/TEST_EVIDENCE.md](trishield/TEST_EVIDENCE.md) - commands, results and what remains BLOCKED
+- [trishield/IMPLEMENTATION_BASELINE.md](trishield/IMPLEMENTATION_BASELINE.md) - baseline before the infrastructure-first pass
+- [trishield/TARGET_ARCHITECTURE.md](trishield/TARGET_ARCHITECTURE.md) - three-layer map against actual modules
+- [trishield/INTEGRATION_MATRIX.md](trishield/INTEGRATION_MATRIX.md) - provider, capability, credentials, setup, evidence, blockers
+- [trishield/THREAT_MODEL.md](trishield/THREAT_MODEL.md) - infrastructure threats and residual risk
+- [trishield/TELEMETRY_SCHEMA.md](trishield/TELEMETRY_SCHEMA.md) - normalized event schema and collector record shapes
+- [trishield/RESPONSE_POLICY.md](trishield/RESPONSE_POLICY.md) - typed actions, approval, TTL, read-back, rollback
+- [trishield/COLLEGE_WEBSITE_ONBOARDING.md](trishield/COLLEGE_WEBSITE_ONBOARDING.md) - onboarding order for a college website
+- [trishield/DEPLOYMENT_RUNBOOK.md](trishield/DEPLOYMENT_RUNBOOK.md) - adapter variables, probe commands, rollback
+- [trishield/TEST_AND_VERIFICATION_REPORT.md](trishield/TEST_AND_VERIFICATION_REPORT.md) - exact commands, counts, mock versus real
+- [trishield/IMPLEMENTATION_STATUS.md](trishield/IMPLEMENTATION_STATUS.md) - acceptance criteria status and open requirements
 
 ## Data protection
 
@@ -68,12 +84,17 @@ Start with the [project README](../README.md).
 
 ## Integrations
 
+- [INTEGRATIONS.md](INTEGRATIONS.md) - integration status, setup and what is not implemented
 - [MIROFISH_INTEGRATION.md](MIROFISH_INTEGRATION.md)
 - [API_ANYTHING_INTEGRATION.md](API_ANYTHING_INTEGRATION.md)
 
-## Operations and status
+## Development and operations
 
+- [DEVELOPMENT.md](DEVELOPMENT.md) - setup, conventions and extension points
+- [TESTING.md](TESTING.md) - test suites, commands and last results
 - [DEPLOYMENT.md](DEPLOYMENT.md) - local, Docker and reverse proxy
+- [ROADMAP.md](ROADMAP.md) - prioritised work
+- [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) - honest limits and blockers
 - [PROJECT_STATUS.md](PROJECT_STATUS.md) - module status and evidence
 - [IMPLEMENTATION_LOG.md](IMPLEMENTATION_LOG.md) - build history
 - [REMAINING_WORK.md](REMAINING_WORK.md) - prioritised backlog

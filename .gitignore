@@ -22,7 +22,7 @@ coverage/
 **/.pytest_cache/
 **/.venv/
 **/venv/
-frontend/tsconfig.tsbuildinfo
+*.tsbuildinfo
 frontend/test-results/
 frontend/playwright-report/
 frontend/e2e/.auth/
@@ -31,3 +31,4 @@ backups/
 *.tgz
 .DS_Store
 Thumbs.db
+.zwork/

@@ -21,18 +21,23 @@ npm test            # backend and unit tests, isolated database per file
 npm run test:sdk    # Node SDK tests, local HTTP server only
 npm run typecheck   # TypeScript project check
 npm run build       # production bundle
+npm run check:theme # Astryx theme output matches secureflowTheme.ts
+npm run check:astryx
 npm run scan:secrets
+# when UI or copy changed:
+cd frontend; npm run test:a11y
 ```
 
-All five must pass. Do not report a check as passing unless you ran it in this working tree.
+All of these must pass. Do not report a check as passing unless you ran it in this working tree. State the exact pass, fail and skip counts, and report blocked checks (for example `check:firewall` on Windows) as blocked rather than passed.
 
 ## Code conventions
 
 - **Server**: ES modules, Express 4, `zod` validation, `node:sqlite`. Use `lib/http.js` helpers (`ok`, `created`, `paginated`, `validate`, `ApiError`) so envelopes stay consistent.
 - **Database**: parameterized statements only. Every tenant query filters by `org_id` from the session or API key. Schema changes are new numbered migrations; never edit an applied migration.
-- **Client**: React 19, TypeScript, Tailwind v4 utilities already defined in `styles.css`. Reuse `components/ui.tsx` rather than adding a second component style.
+- **Client**: React 19, TypeScript, Tailwind v4 utilities already defined in `styles.css`, Astryx primitives from `@astryxdesign/core/<Component>`. Reuse `components/ui.tsx` rather than adding a second component style. No hardcoded colours.
 - **Copy**: plain and specific. No marketing claims, no invented numbers, no em dashes in user interface text.
 - **Synthetic data**: label it. Demo records use the `DEMO` origin, simulation records `SIMULATED`, and test hostnames use `.test`. Never present synthetic activity as real.
+- **Integrations**: provider adapters are read only unless they implement `verifyAction()`. A capability without evidence is not `SUPPORTED`.
 
 ## Security rules
 
@@ -46,9 +51,10 @@ All five must pass. Do not report a check as passing unless you ran it in this w
 ## Tests
 
 - Backend tests live in `backend/tests` and use `node:test` with `startServer()` from `helpers.mjs`.
-- Tests never contact the internet. The website tests inject a file resolver through `SF_DNS_FAKE_FILE`.
+- Tests never contact the internet. The website tests inject a file resolver through `SF_DNS_FAKE_FILE`; adapter tests inject fetch or client stubs.
 - Security controls need a negative test: the attack case, not only the happy path.
 - A new rule needs a benign near-miss fixture and an attack fixture. Report measured numbers, not estimates.
+- Fixture and stub tests are `TESTED`, not `VERIFIED`. `VERIFIED` requires a real target.
 
 ## Commit messages
 
@@ -67,7 +73,9 @@ One logical change per commit. Do not amend or rewrite pushed commits. Never for
 ## Documentation
 
 - User facing behaviour: `README.md`.
-- Architecture and data model: `docs/ARCHITECTURE.md`.
-- Security controls and gaps: `docs/SECURITY.md` and `docs/website/STATUS.md`.
+- Architecture and data model: `docs/ARCHITECTURE.md`; flows in `docs/DATA_FLOW.md`; TriShield in `docs/TRISHIELD_INFRASTRUCTURE.md`.
+- Security controls and gaps: `docs/SECURITY.md`, `docs/SECURITY_MODEL.md`, `docs/KNOWN_LIMITATIONS.md`, `docs/trishield/THREAT_MODEL.md`.
+- Integrations: `docs/INTEGRATIONS.md` and `docs/trishield/INTEGRATION_MATRIX.md`.
+- Development and tests: `docs/DEVELOPMENT.md` and `docs/TESTING.md`.
 - API: `docs/API_DOCUMENTATION.md`.
-- A feature is not finished until its status and evidence are recorded. Use the labels `IMPLEMENTED`, `TESTED`, `SIMULATED`, `PARTIALLY IMPLEMENTED`, `PLANNED`, `UNVERIFIED`.
+- A feature is not finished until its status and evidence are recorded. Use the labels `IMPLEMENTED`, `TESTED`, `VERIFIED`, `SIMULATED`, `PARTIALLY IMPLEMENTED`, `PLANNED`, `BLOCKED`, `UNVERIFIED`. `VERIFIED` is reserved for evidence read back from a real target (provider, host or traffic path); fixture tests are `TESTED`, not `VERIFIED`.

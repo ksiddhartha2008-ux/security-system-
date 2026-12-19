@@ -39,7 +39,9 @@ npm start
 | `VIRUSTOTAL_API_KEY`, `ABUSEIPDB_API_KEY` | empty | Optional reputation providers |
 | `MIROFISH_BASE_URL`, `MIROFISH_API_KEY` | empty | Optional separate service |
 
-Copy `.env.example` as a reference. The server does not load `.env` itself; export the variables in the process manager or compose file.
+Copy `.env.example` as a reference. The server loads a repository-root `.env` through `backend/src/lib/loadEnv.js` unless `NODE_ENV=test` or `SF_SKIP_ENV_FILE=true`; exported environment variables take precedence. In a production deployment, set variables in the process manager or compose file rather than shipping a `.env`.
+
+Provider adapter variables (`SF_CLOUDFLARE_API_TOKEN`, `SF_CLOUDFLARE_ZONE_NAMES`, `SF_SURICATA_MODE`, `WAZUH_API_URL` and related), probe commands and rollback steps are in `docs/trishield/DEPLOYMENT_RUNBOOK.md`. An unset provider variable is a supported state: the adapter reports `NOT_CONFIGURED`.
 
 ## First run
 

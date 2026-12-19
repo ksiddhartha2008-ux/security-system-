@@ -2,7 +2,8 @@
   "name": "secureflow-ai",
   "version": "1.0.0",
   "private": true,
-  "description": "SecureFlow AI - intelligent cybersecurity operations platform",
+  "description": "SecureFlow AI - infrastructure-focused security operations platform with TriShield three-layer defense, deterministic detection, incident correlation and approval-gated response",
+  "license": "UNLICENSED",
   "scripts": {
     "install:all": "npm install && npm --prefix backend install && npm --prefix frontend install",
     "dev:api": "npm --prefix backend run dev",

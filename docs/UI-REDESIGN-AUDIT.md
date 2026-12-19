@@ -323,3 +323,16 @@ was not skipped or loosened.
 
 `npx playwright test --project=chromium`: 92 tests, 92 passed, 0 failed, 4.1 minutes.
 `npm run typecheck` clean, `npm run build` success.
+
+### 10.6 The scan could sample an entrance animation mid fade
+
+When the suite was re-run after the backend TriShield work, `/simulations has no serious
+violations in light` failed once. Axe reported `#447a60` on `#e6eee8` (4.22:1) and `#51836b`
+on `#e7efe9` (3.72:1) for the green `synthetic` badge. Those are not theme colours: the theme
+pair is `#2F6B4F` on `#E3EDE6`, which measures 5.25:1, and the reported values are that pair
+blended at about 88 and 78 percent opacity. The badge was sampled while its reveal row was
+still fading in. The tab panel test already waited for the same reason.
+
+`scan()` now calls a `settle()` helper that waits for finite running animations on the page,
+ignores infinite ambient motion, and requires two quiet checks before running axe. No
+assertion changed. `/simulations` light passed alone and the full run passed 92 of 92.

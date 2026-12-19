@@ -21,8 +21,40 @@ const ROUTES: { path: string }[] = [
   { path: '/simulations' },
   { path: '/settings' },
 ];
+/**
+ * Entrance animations fade rows in. Scanning mid fade blends the text into the
+ * surface and reports a contrast failure for colours that pass once settled:
+ * axe sampled #447a60 on #e6eee8 (4.22:1), which is the theme pair #2F6B4F on
+ * #E3EDE6 (5.25:1) at about 88 percent opacity. Wait for finite animations to
+ * finish before the scan; infinite ambient motion is ignored.
+ */
+async function settle(page: import('@playwright/test').Page) {
+  await page.evaluate(async () => {
+    const deadline = Date.now() + 5000;
+    let quiet = 0;
+    while (Date.now() < deadline) {
+      const running = document.getAnimations().filter((animation) => {
+        const timing = animation.effect?.getComputedTiming?.();
+        return animation.playState === 'running' && Boolean(timing) && timing.iterations !== Infinity;
+      });
+      if (!running.length) {
+        quiet += 1;
+        if (quiet >= 2) return;
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        continue;
+      }
+      quiet = 0;
+      await Promise.race([
+        Promise.all(running.map((animation) => animation.finished.catch(() => undefined))),
+        new Promise((resolve) => setTimeout(resolve, 300)),
+      ]);
+    }
+  });
+}
+
 /** Serious and critical violations fail; moderate and minor are listed in the report. */
 async function scan(page: import('@playwright/test').Page, label: string) {
+  await settle(page);
   const results = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
     .analyze();
